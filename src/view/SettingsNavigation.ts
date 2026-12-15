@@ -1,5 +1,5 @@
 import { setIcon, type SettingDefinitionItem, type SettingGroupItem } from "obsidian";
-import { REPOSITORY_URL } from "../project";
+import { SUPPORT_URL } from "../project";
 import type { PluginSettings } from "../types";
 import { searchSettings, settingsSections, settingVisible, type SettingsCategory } from "../settingsItems/navigation";
 
@@ -118,7 +118,7 @@ export class SettingsNavigation {
     } });
     items.push({ name: "Open source", searchable: false, render: (setting) => {
       setting.settingEl.empty(); setting.settingEl.addClass("cc-settings-open-source");
-      setting.settingEl.createEl("a", { text: "Report an issue", href: `${REPOSITORY_URL}/issues` });
+      setting.settingEl.createEl("a", { text: "Report an issue", href: SUPPORT_URL });
     } });
     return [{ type: "group", cls: "cc-settings-browser", items }];
   }
