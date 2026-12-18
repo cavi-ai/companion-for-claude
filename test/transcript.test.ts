@@ -71,8 +71,8 @@ describe("digestTranscript", () => {
 
   it("captures cwd from the first record that has it", () => {
     const j = [
-      JSON.stringify({ type: "user", cwd: "/Volumes/MIRZA/vault", sessionId: "s9", message: { role: "user", content: "hi" } }),
+      JSON.stringify({ type: "user", cwd: "/Volumes/Data/vault", sessionId: "s9", message: { role: "user", content: "hi" } }),
     ].join("\n");
-    expect(digestTranscript(j).cwd).toBe("/Volumes/MIRZA/vault");
+    expect(digestTranscript(j).cwd).toBe("/Volumes/Data/vault");
   });
 });

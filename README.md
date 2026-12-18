@@ -18,7 +18,7 @@ into a draft or interactive artifact, and review edits before they change your n
 Install the plugin from the store link above. To build or contribute, start
 with [CONTRIBUTING.md](https://github.com/cavi-ai/claude-obsidian/blob/92e770e2fd5a12f546fdb185097d99833994a52b/CONTRIBUTING.md) and the [plugin source](https://github.com/cavi-ai/claude-obsidian/blob/92e770e2fd5a12f546fdb185097d99833994a52b/obsidian-plugin).
 The public release repository is
-[companion-for-claude](https://github.com/cavi-ai/companion-for-claude).
+[companion-for-claude](https://git.cavi-ai.xyz/cavi-ai/companion-for-claude).
 
 ## Quick start
 
@@ -146,12 +146,12 @@ This repository contains two related products with separate jobs:
 
 - [`obsidian-plugin/`](https://github.com/cavi-ai/claude-obsidian/blob/92e770e2fd5a12f546fdb185097d99833994a52b/obsidian-plugin) is **Companion for Claude**, the
   Obsidian community plugin described on this page.
-- [`claude-plugin/`](https://github.com/cavi-ai/obsidian-agent) is the pinned
+- [`claude-plugin/`](https://git.cavi-ai.xyz/cavi-ai/obsidian-agent) is the pinned
   **obsidian-agent** project: portable workflows for Claude, Codex, Gemini,
   OpenCode, and AgentSkills hosts using the official Obsidian CLI. It does not
   require Companion or MCP.
 
-[Explore portable workflows and supported hosts →](https://github.com/cavi-ai/obsidian-agent)
+[Explore portable workflows and supported hosts →](https://git.cavi-ai.xyz/cavi-ai/obsidian-agent)
 
 ## Guides
 
