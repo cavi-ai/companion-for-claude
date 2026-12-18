@@ -8,9 +8,9 @@ import {
 
 describe("encodeProjectDir", () => {
   it("maps every non-alphanumeric char to a dash (empirically confirmed)", () => {
-    expect(encodeProjectDir("/Volumes/MIRZA/.hermes")).toBe("-Volumes-MIRZA--hermes");
-    expect(encodeProjectDir("/Volumes/MIRZA/workspace/CAVI/plugins/claude-obsidian"))
-      .toBe("-Volumes-MIRZA-workspace-CAVI-plugins-claude-obsidian");
+    expect(encodeProjectDir("/Volumes/Data/.hermes")).toBe("-Volumes-Data--hermes");
+    expect(encodeProjectDir("/Volumes/Data/workspace/CAVI/plugins/claude-obsidian"))
+      .toBe("-Volumes-Data-workspace-CAVI-plugins-claude-obsidian");
   });
 });
 
