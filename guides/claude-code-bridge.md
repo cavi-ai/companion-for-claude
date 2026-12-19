@@ -232,7 +232,7 @@ Anthropic artifact conventions remain explicitly Claude-adapter-only and are not
 advertised as portable.
 
 Full list and host-specific installation guidance:
-[`obsidian-agent`](https://git.cavi-ai.xyz/cavi-ai/obsidian-agent#readme).
+[`obsidian-agent`](https://github.com/cavi-ai/obsidian-agent#readme).
 
 ## Security model
 
