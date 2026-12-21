@@ -39,6 +39,9 @@ describe("limitsFor", () => {
     expect(limitsFor("claude-fable-5")).toEqual({ contextWindow: 1_000_000, maxOutput: 128_000, inputCostPerM: 10, outputCostPerM: 50 });
     expect(limitsFor("claude-sonnet-5")).toMatchObject({ inputCostPerM: 2, outputCostPerM: 10 });
     expect(limitsFor("claude-opus-5-5-20261001").inputCostPerM).toBe(4);
+    expect(limitsFor("claude-opus-5-6")).toEqual({ contextWindow: 1_000_000, maxOutput: 128_000, inputCostPerM: 4, outputCostPerM: 20 });
+    expect(limitsFor("claude-sonnet-5-6")).toEqual({ contextWindow: 1_000_000, maxOutput: 128_000, inputCostPerM: 2, outputCostPerM: 10 });
+    expect(limitsFor("claude-fable-5-2")).toEqual({ contextWindow: 1_000_000, maxOutput: 128_000, inputCostPerM: 8, outputCostPerM: 40 });
   });
 });
 

@@ -23,6 +23,11 @@ describe("modelLabel", () => {
     expect(CLAUDE_MODELS.map((model) => model.id)).not.toContain("claude-opus-5");
     expect(CLAUDE_MODELS.map((model) => model.id)).not.toContain("claude-fable-5");
   });
+  it("leads with Opus 5.6 and offers Sonnet 5.6 and Fable 5.2", () => {
+    expect(CLAUDE_MODELS[0]).toMatchObject({ id: "claude-opus-5-6", label: "Claude Opus 5.6" });
+    expect(CLAUDE_MODELS).toContainEqual(expect.objectContaining({ id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6" }));
+    expect(CLAUDE_MODELS).toContainEqual(expect.objectContaining({ id: "claude-fable-5-2", label: "Claude Fable 5.2" }));
+  });
   it("returns the friendly label for known ids", () => {
     expect(modelLabel("claude-sonnet-5-5")).toBe("Claude Sonnet 5.5");
   });

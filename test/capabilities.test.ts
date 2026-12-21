@@ -41,8 +41,8 @@ describe("capabilitiesFor", () => {
       maxEffortWithoutThinking: "high", thinkingOff: "between_tools",
     });
   });
-  it("Opus 5.5, Fable 5/5.1, Mythos 5/5.1 — thinking always on, full effort, no temperature", () => {
-    for (const id of ["claude-opus-5-5", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-1", "claude-mythos-5"]) {
+  it("Opus 5.6/5.5, Sonnet 5.6, Fable 5/5.1/5.2, Mythos 5/5.1/5.2 — thinking always on, full effort, no temperature", () => {
+    for (const id of ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-1", "claude-mythos-5"]) {
       expect(capabilitiesFor(id)).toMatchObject({ temperature: false, thinking: "always", effort: true, effortMax: true });
     }
   });

@@ -5,9 +5,14 @@ import type { ClaudeModel } from "../types";
 // Anthropic Messages API model identifiers.
 export const CLAUDE_MODELS: ClaudeModel[] = [
   {
+    id: "claude-opus-5-6",
+    label: "Claude Opus 5.6",
+    hint: "Current Opus — deep reasoning and agentic work",
+  },
+  {
     id: "claude-opus-5-5",
     label: "Claude Opus 5.5",
-    hint: "Current Opus — deep reasoning and agentic work",
+    hint: "Earlier Opus generation — deep reasoning and agentic work",
   },
   {
     id: "claude-opus-4-8",
@@ -20,9 +25,14 @@ export const CLAUDE_MODELS: ClaudeModel[] = [
     hint: "Earlier Opus generation — adjustable thinking and effort",
   },
   {
+    id: "claude-sonnet-5-6",
+    label: "Claude Sonnet 5.6",
+    hint: "Balanced default — fast and strong",
+  },
+  {
     id: "claude-sonnet-5-5",
     label: "Claude Sonnet 5.5",
-    hint: "Balanced default — fast and strong",
+    hint: "Earlier Sonnet generation — fast and strong",
   },
   {
     id: "claude-haiku-4-5-20251001",
@@ -30,9 +40,14 @@ export const CLAUDE_MODELS: ClaudeModel[] = [
     hint: "Fastest / cheapest — quick edits and Q&A",
   },
   {
+    id: "claude-fable-5-2",
+    label: "Claude Fable 5.2",
+    hint: "Most capable — hardest reasoning and long agentic work, highest cost",
+  },
+  {
     id: "claude-fable-5-1",
     label: "Claude Fable 5.1",
-    hint: "Most capable — hardest reasoning and long agentic work, highest cost",
+    hint: "Earlier Fable generation — hardest reasoning and long agentic work",
   },
 ];
 

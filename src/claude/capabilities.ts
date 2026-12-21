@@ -16,8 +16,9 @@
 //   - Haiku 4.5: thinking adaptive, no `effort`.
 //   - Sonnet 5.5: `disabled` returns 400; `between_tools` (bare, effort high or
 //     below) is its off switch. Sampling params 400; effort low..max.
-//   - Opus 5.5, Fable 5/5.1, Mythos 5/5.1: thinking cannot be disabled
-//     (`disabled` and `budget_tokens` return 400); effort is the only control.
+//   - Opus 5.6/5.5, Sonnet 5.6, Fable 5/5.1/5.2, Mythos 5/5.1/5.2: thinking
+//     cannot be disabled (`disabled`, `budget_tokens` and `between_tools`
+//     return 400); effort is the only control.
 //   - Unknown / custom ids: conservative defaults (temperature on, no
 //     thinking/effort) so a request never includes a field that 400s.
 
@@ -40,6 +41,12 @@ export interface ModelCapabilities {
 
 const CONSERVATIVE: ModelCapabilities = { temperature: true, thinking: "none", effort: false, effortMax: false };
 
+const ALWAYS_THINKING = new Set([
+  "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6",
+  "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+  "claude-mythos-5-2", "claude-mythos-5-1", "claude-mythos-5",
+]);
+
 /** Normalize a model id to its family, stripping any dated snapshot suffix. */
 function family(modelId: string): string {
   return modelId.trim().toLowerCase().replace(/-\d{8}$/, "");
@@ -49,7 +56,7 @@ export function capabilitiesFor(modelId: string): ModelCapabilities {
   const f = family(modelId);
 
   // Thinking always on — `disabled` / `budget_tokens` 400; effort is the only control.
-  if (f === "claude-opus-5-5" || f === "claude-fable-5-1" || f === "claude-fable-5" || f === "claude-mythos-5-1" || f === "claude-mythos-5") {
+  if (ALWAYS_THINKING.has(f)) {
     return { temperature: false, thinking: "always", effort: true, effortMax: true };
   }
   // Opus 5 — full effort requires thinking at xhigh/max.

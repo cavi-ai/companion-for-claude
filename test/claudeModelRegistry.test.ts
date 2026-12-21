@@ -88,4 +88,25 @@ describe("Claude models from the Models API", () => {
     await registry.refresh();
     expect(registry.models()).toEqual(CLAUDE_MODELS);
   });
+
+  it("asks again once the list is stale, so a model released mid-session appears", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-20T12:00:00Z"));
+      requestUrlMock.mockResolvedValue({ status: 200, json: apiResponse, text: "" });
+      const { registry } = rig();
+      expect(await registry.refresh()).toBe(true);
+      const released = { ...apiResponse, data: [...apiResponse.data, { type: "model", id: "claude-later-8", display_name: "Claude Later 8", created_at: "2026-12-21T00:00:00Z" }] };
+      requestUrlMock.mockResolvedValue({ status: 200, json: released, text: "" });
+      expect(await registry.refresh()).toBe(false);
+      expect(registry.models().map((m) => m.id)).not.toContain("claude-later-8");
+      vi.setSystemTime(new Date("2026-12-21T12:00:00Z"));
+      expect(await registry.refresh()).toBe(true);
+      expect(registry.models().map((m) => m.id)).toContain("claude-later-8");
+      expect(await registry.refresh()).toBe(false);
+      expect(requestUrlMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
