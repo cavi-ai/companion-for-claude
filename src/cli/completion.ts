@@ -29,21 +29,24 @@ export async function runCliCompletion(deps: CliCompletionDeps, req: CompletionR
   let promptFile: string | undefined;
   try {
     let argv: string[];
+    let stdinText: string | null = null;
     if (backend.processModel === "persistent") {
       if (!deps.writeSystemPromptFile) throw new Error("writeSystemPromptFile is required for this backend");
       promptFile = await deps.writeSystemPromptFile(req.system);
       argv = backend.buildCompletionArgv({ model: req.model, cwd, systemPromptFile: promptFile });
     } else {
-      argv = backend.buildCompletionArgv({ model: req.model, cwd, message: plainUserMessageText(req), systemPromptText: req.system });
+      const completionInput = { model: req.model, cwd, message: plainUserMessageText(req), systemPromptText: req.system };
+      argv = backend.buildCompletionArgv(completionInput);
+      stdinText = backend.completionStdinPrompt?.(completionInput) ?? null;
     }
     if (req.signal?.aborted) throw cancelled();
-    return await converse(deps, req, deps.spawn(argv), onText);
+    return await converse(deps, req, deps.spawn(argv), stdinText, onText);
   } finally {
     if (promptFile !== undefined) await deps.removeFile?.(promptFile);
   }
 }
 
-function converse(deps: CliCompletionDeps, req: CompletionRequest, child: CliChild, onText?: (delta: string) => void): Promise<string> {
+function converse(deps: CliCompletionDeps, req: CompletionRequest, child: CliChild, stdinText: string | null, onText?: (delta: string) => void): Promise<string> {
   const { backend } = deps;
   const idleMs = deps.idleAbortMs ?? IDLE_ABORT_MS;
   return new Promise<string>((resolve, reject) => {
@@ -72,6 +75,7 @@ function converse(deps: CliCompletionDeps, req: CompletionRequest, child: CliChi
       }, KILL_GRACE_MS);
     };
     const armIdle = (): void => {
+      if (settled) return;
       if (idleTimer) window.clearTimeout(idleTimer);
       idleTimer = window.setTimeout(() => settle(() => {
         terminate();
@@ -104,6 +108,10 @@ function converse(deps: CliCompletionDeps, req: CompletionRequest, child: CliChi
       armIdle();
       stderr = (stderr + String(chunk)).slice(-STDERR_TAIL);
     });
+    child.stdin.on?.("error", (err) => settle(() => {
+      terminate();
+      reject(new Error(`Could not write to ${backend.label}: ${err.message}`));
+    }));
     child.on("error", (err) => settle(() => reject(new Error(`${backend.label} failed to start: ${err.message}`))));
     child.on("exit", (code) => {
       exited = true;
@@ -118,6 +126,8 @@ function converse(deps: CliCompletionDeps, req: CompletionRequest, child: CliChi
 
     if (backend.processModel === "persistent") {
       child.stdin.write(userMessageLine(req, null));
+    } else if (stdinText !== null) {
+      child.stdin.write(stdinText);
     }
     child.stdin.end();
   });

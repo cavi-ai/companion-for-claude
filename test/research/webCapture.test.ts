@@ -122,6 +122,15 @@ function redditIo(page: string, feed: () => Response): WebCaptureIo & { fetch: R
 }
 
 describe("captureWebSource on Reddit", () => {
+  it("leaves the share retryable when only the interstitial is readable", async () => {
+    const page = `<html><head><title>Reddit</title></head><body>
+      <article><h1>Check your browser</h1><p>Please wait while Reddit checks your browser before continuing to the requested page.</p></article>
+      <form action="/r/example/comments/abc123/field_notes/"><input name="js_challenge"></form>
+    </body></html>`;
+    const target = redditIo(page, () => new Response("", { status: 429 }));
+    expect(await captureWebSource("https://www.reddit.com/r/example/s/abc", target)).toBeUndefined();
+  });
+
   it("reads a share link's feed when Reddit serves its JavaScript challenge instead of the post", async () => {
     // Reduced to the URL-bearing markup returned for a shared Reddit post.
     const page = `<html><head><title>Reddit</title></head><body>

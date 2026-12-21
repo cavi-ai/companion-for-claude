@@ -177,7 +177,7 @@ export function startEndpointStub(state: StubState): Promise<{ server: Server; p
 }
 
 /** Ollama-compatible embed stub: /api/embed (deterministic vectors) and /api/tags. */
-export function startEmbedStub(): Promise<{ server: Server; port: number }> {
+export function startEmbedStub(delayMs = 0): Promise<{ server: Server; port: number }> {
   const server = createServer((request, response) => {
     if (request.method === "GET" && request.url?.endsWith("/api/tags")) {
       request.resume();
@@ -190,8 +190,12 @@ export function startEmbedStub(): Promise<{ server: Server; port: number }> {
       request.on("data", (chunk: Buffer) => { body += chunk.toString("utf8"); });
       request.on("end", () => {
         const { input } = JSON.parse(body || "{}") as { input?: string[] };
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ embeddings: (input ?? []).map(deterministicVector) }));
+        const reply = () => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({ embeddings: (input ?? []).map(deterministicVector) }));
+        };
+        if (delayMs) setTimeout(reply, delayMs);
+        else reply();
       });
       return;
     }

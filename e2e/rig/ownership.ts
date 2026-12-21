@@ -4,6 +4,8 @@ import { lstat, mkdir, readFile, readdir, rm, rmdir, writeFile } from "node:fs/p
 import { dirname, join } from "node:path";
 
 interface Snapshot { files: Record<string, string>; directories: string[] }
+// Written by the app and the plugin themselves, not by fixtures (NATIVE_CAPTURE_PROFILE in src/sources).
+const APP_OWNED = new Set([".obsidian", ".companion-capture.json"]);
 const manifestPath = (vault: string): string => join(dirname(vault), "vault-ownership.json");
 
 async function snapshot(vault: string): Promise<Snapshot> {
@@ -11,7 +13,7 @@ async function snapshot(vault: string): Promise<Snapshot> {
   async function visit(relative: string): Promise<void> {
     const entries = await readdir(join(vault, relative), { withFileTypes: true });
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (!relative && entry.name === ".obsidian") continue;
+      if (!relative && APP_OWNED.has(entry.name)) continue;
       const path = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) throw new Error(`Refusing fixture ownership of a symbolic link: ${path}`);
       if (entry.isDirectory()) { result.directories.push(path); await visit(path); }

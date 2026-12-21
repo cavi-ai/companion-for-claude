@@ -28,6 +28,11 @@ function coerce(type: string, raw: unknown): FieldValue | undefined {
     const n = Number(str.replace(/[, ]/g, ""));
     return Number.isFinite(n) ? n : undefined;
   }
+  if (type === "string" && Array.isArray(raw)) {
+    if (!raw.every((item) => item === null || item === undefined || typeof item === "string")) return undefined;
+    const arr = raw.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean);
+    return arr.length > 0 ? arr.join(", ") : undefined;
+  }
   const s = scalarString(raw)?.trim();
   return s ? s : undefined;
 }

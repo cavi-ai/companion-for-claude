@@ -13,8 +13,9 @@ import { DELEGABLE_RESEARCH_KEYS, RESEARCH_ROUTE_HINT, planResearchRouting, runR
 import { parseResearchRecord } from "../../research/parse";
 import type { ResearchRecord } from "../../research/types";
 import type { ResearchRepository } from "../../research/repository";
+import { TIDY_HASH_KEY, TIDY_STEPS_KEY } from "../../enrich/tidyMarker";
 import { applyPatch, type PatchTarget } from "../patch";
-import { assertVaultPath, ensureFolder, optStr, read, resolveFile, str, uniquePath, write } from "./context";
+import { assertVaultPath, ensureFolder, num, optStr, read, resolveFile, str, uniquePath, write } from "./context";
 
 function strArray(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
@@ -55,8 +56,10 @@ const RESERVED_FRONTMATTER_KEYS: ReadonlySet<string> = new Set([
   "locator_value",
   "review_state",
   "document_kind",
-  // capture / enrichment state
+  // capture / enrichment / tidy state
   "source_enriched",
+  TIDY_STEPS_KEY,
+  TIDY_HASH_KEY,
   // memory digests (memory/note.ts)
   "session_id",
   "claude-session",
@@ -113,14 +116,27 @@ export class NoteTools {
     return [
       read({
         name: "note_read",
-        description: "Read the full Markdown content of a note by its vault path (e.g. 'Folder/Note.md').",
+        description: "Read Markdown at a vault-relative note path, with optional character slicing.",
         inputSchema: {
           type: "object",
-          properties: { path: { type: "string", description: "Vault-relative path to the note." } },
+          properties: {
+            path: { type: "string", description: "Vault note path." },
+            offset: { type: "number", description: "Starting character (default 0)." },
+            maxChars: { type: "number", description: "Positive character limit." },
+          },
           required: ["path"],
         },
-        outputSchema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] },
-      }, async (args) => this.read(str(args.path))),
+        outputSchema: {
+          type: "object",
+          properties: {
+            path: { type: "string" },
+            content: { type: "string" },
+            truncated: { type: "boolean" },
+            totalChars: { type: "integer" },
+          },
+          required: ["path", "content"],
+        },
+      }, async (args) => this.read(str(args.path), args.offset, args.maxChars)),
       {
         // The typed-creation fields follow the registry's contents at listing time.
         get def(): McpToolDef {
@@ -209,13 +225,13 @@ export class NoteTools {
       write(
         {
           name: "update_frontmatter",
-          description: "Merge YAML frontmatter into a note. 'tags' are unioned and normalized; other keys are set. Preserves the note body. Companion-managed keys (type, type_name, ontology, source_kind, canonical_id, content_fingerprint, discovery_provenance, zotero_key, arxiv_id, doi, locator_value, source_enriched, session_id) are reserved and rejected.",
+          description: "Merge YAML frontmatter into a note. 'tags' are unioned and normalized; other keys are set. Preserves the note body. Companion-managed keys (type, type_name, ontology, source_kind, canonical_id, content_fingerprint, discovery_provenance, zotero_key, arxiv_id, doi, locator_value, source_enriched, tidied, tidy_hash, session_id) are reserved and rejected.",
           inputSchema: {
             type: "object",
             properties: {
               path: { type: "string", description: "Vault-relative path to the note." },
               tags: { type: "array", items: { type: "string" }, description: "Tags to add (unioned with existing)." },
-              fields: { type: "object", description: "Other scalar frontmatter fields to set (e.g. {type:'note'})." },
+              fields: { type: "object", description: "Other scalar frontmatter fields to set (e.g. {status:'active'})." },
             },
             required: ["path"],
           },
@@ -240,10 +256,24 @@ export class NoteTools {
     ];
   }
 
-  private async read(path: string): Promise<ToolOutput> {
+  private async read(path: string, rawOffset: unknown, rawMaxChars: unknown): Promise<ToolOutput> {
     const file = resolveFile(this.app, path);
-    const content = await this.app.vault.cachedRead(file);
-    return { text: content, structured: { path: file.path, content } };
+    const full = await this.app.vault.cachedRead(file);
+    const start = Math.max(0, Math.trunc(num(rawOffset, 0)));
+    const maxChars = typeof rawMaxChars === "number" && Number.isFinite(rawMaxChars)
+      ? Math.max(1, Math.trunc(rawMaxChars))
+      : undefined;
+    if (start === 0 && maxChars === undefined) {
+      return { text: full, structured: { path: file.path, content: full } };
+    }
+    const totalChars = full.length;
+    const content = maxChars !== undefined ? full.slice(start, start + maxChars) : full.slice(start);
+    const end = Math.min(start + content.length, totalChars);
+    const truncated = end < totalChars;
+    const text = truncated
+      ? `${content}\n\n[truncated — showing chars ${start}–${end} of ${totalChars}; pass offset=${end} for more]`
+      : content;
+    return { text, structured: { path: file.path, content, truncated, totalChars } };
   }
 
   private resolveAgentTags(raw: string[]): { tags: string[]; note: string } {
@@ -412,7 +442,11 @@ export class NoteTools {
         if (k === "tags") {
           if (typeof v === "string") fieldTags.push(...splitTagList(v));
           else if (isUnknownArray(v)) fieldTags.push(...v.filter((i): i is string => typeof i === "string"));
-        } else if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") scalars[k] = v;
+        } else if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+          scalars[k] = v;
+        } else {
+          assertWritableFrontmatterKey(k);
+        }
       }
     }
     const { tags, note: mappedNote } = this.resolveAgentTags([...rawTags, ...fieldTags]);

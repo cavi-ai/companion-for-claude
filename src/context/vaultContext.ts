@@ -56,15 +56,15 @@ export async function gatherContext(
 
   const view = app.workspace.getActiveViewOfType(MarkdownView);
   const activeFile = view?.file ?? app.workspace.getActiveFile();
-  if (activeFile instanceof TFile) included.add(activeFile.path);
 
   // 1. Current selection (highest priority).
-  if (toggles.selection && view) {
+  if (toggles.selection && view && budget > 0) {
     const sel = view.editor.getSelection();
     if (sel && sel.trim().length > 0) {
       const block = section(`Selected text from "${activeFile?.basename ?? "current note"}"`, sel.trim());
-      blocks.push(clip(block, budget));
-      budget -= block.length;
+      const clipped = clip(block, budget);
+      blocks.push(clipped);
+      budget = Math.max(0, budget - clipped.length);
       sources.push(`selection: ${activeFile?.path ?? "current note"}`);
     }
   }
@@ -73,8 +73,10 @@ export async function gatherContext(
   if (toggles.activeNote && activeFile instanceof TFile && budget > 0) {
     const content = await app.vault.cachedRead(activeFile);
     const block = section(`Current note: ${activeFile.path}`, content);
-    blocks.push(clip(block, budget));
-    budget -= Math.min(block.length, budget);
+    const clipped = clip(block, budget);
+    blocks.push(clipped);
+    budget = Math.max(0, budget - clipped.length);
+    included.add(activeFile.path);
     sources.push(`active note: ${activeFile.path}`);
   }
 
@@ -82,15 +84,17 @@ export async function gatherContext(
   if ((attachedPaths.length > 0 || preparedNotes.length > 0) && budget > 0) {
     let added = 0;
     const add = (path: string, content: string) => {
+      if (included.has(path)) return;
       const block = section(`Attached: ${path}`, content);
       const clipped = clip(block, Math.min(budget, 6000));
       blocks.push(clipped);
-      budget -= clipped.length;
+      budget = Math.max(0, budget - clipped.length);
       included.add(path);
       added++;
     };
     for (const note of preparedNotes) {
       if (budget <= 0) break;
+      if (included.has(note.path)) continue;
       add(note.path, note.content);
     }
     for (const att of attachedPaths) {
@@ -101,12 +105,17 @@ export async function gatherContext(
           : ((f) => (f instanceof TFile ? [f] : []))(app.vault.getAbstractFileByPath(att.path));
       for (const f of files) {
         if (budget <= 0) break;
+        if (included.has(f.path)) continue;
         const content = await app.vault.cachedRead(f);
         add(f.path, content);
       }
     }
     if (added > 0) sources.push(`${added} attached`);
   }
+
+  // Exclude the active note from automatic linked/search/relation sections even when
+  // toggles.activeNote is false, without blocking an explicit @-attachment above.
+  if (activeFile instanceof TFile) included.add(activeFile.path);
 
   // 2c. Web pages attached via "Attach page content" (clean captured markdown).
   if (attachedPages.length > 0 && budget > 0) {
@@ -117,7 +126,7 @@ export async function gatherContext(
       const block = section(`Web page: ${p.title ?? p.url} (${p.url})`, p.markdown);
       const clipped = clip(block, Math.min(budget, MAX_PAGE_CONTEXT_CHARS));
       blocks.push(clipped);
-      budget -= clipped.length;
+      budget = Math.max(0, budget - clipped.length);
       added++;
     }
     pageBlocks = added;
@@ -130,11 +139,12 @@ export async function gatherContext(
     let added = 0;
     for (const f of linked) {
       if (budget <= 0) break;
+      if (included.has(f.path)) continue;
       const content = await app.vault.cachedRead(f);
       const block = section(`Linked note: ${f.path}${label(f.path)}`, content);
       const clipped = clip(block, Math.min(budget, 4000));
       blocks.push(clipped);
-      budget -= clipped.length;
+      budget = Math.max(0, budget - clipped.length);
       included.add(f.path);
       added++;
     }
@@ -158,10 +168,11 @@ export async function gatherContext(
     const matched: string[] = [];
     for (const item of fused) {
       if (budget <= 0) break;
+      if (included.has(item.path)) continue;
       const block = section(`Search match: ${item.path}${label(item.path)}`, item.snippet);
       const clipped = clip(block, Math.min(budget, 3000));
       blocks.push(clipped);
-      budget -= clipped.length;
+      budget = Math.max(0, budget - clipped.length);
       included.add(item.path);
       matched.push(item.path);
     }
@@ -185,12 +196,14 @@ export async function gatherContext(
       });
       for (const r of expansion) {
         if (budget <= 0) break;
+        if (included.has(r.path)) continue;
         const f = app.vault.getAbstractFileByPath(r.path);
         if (!(f instanceof TFile)) continue;
         const block = section(`Related (${r.key} of ${r.from}): ${r.path}${label(r.path)}`, await app.vault.cachedRead(f));
         const clipped = clip(block, Math.min(budget, 1500));
         blocks.push(clipped);
-        budget -= clipped.length;
+        budget = Math.max(0, budget - clipped.length);
+        included.add(r.path);
         related++;
       }
     }

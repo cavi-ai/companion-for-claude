@@ -9,6 +9,70 @@ import { createHttpMcpTransport } from "./httpTransport";
 import type { McpToolDef } from "./protocol";
 import type { McpServerConfig } from "../types";
 
+/** Split quoted arguments, using backslashes as escapes only before quote or delimiter characters. */
+export function splitArgs(raw: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === "\\") {
+      let end = i + 1;
+      while (raw[end] === "\\") end++;
+      const next = raw[end];
+      if (next !== undefined && (next === '"' || (quote === null && (next === "'" || /\s/.test(next))))) {
+        const count = end - i;
+        current += "\\".repeat(Math.floor(count / 2));
+        if (count % 2 !== 0) {
+          current += next;
+          end++;
+        }
+      } else {
+        current += raw.slice(i, end);
+      }
+      i = end - 1;
+      inToken = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        args.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (inToken) args.push(current);
+  return args;
+}
+
+export interface ExternalMcpManagerOptions {
+  /** Optional header resolver for HTTP servers (e.g., SecretStorage-backed Authorization). */
+  resolveHeaders?: (config: McpServerConfig) => Record<string, string>;
+  /** Optional transport factory override for testing. */
+  createTransport?: (config: McpServerConfig, headers: Record<string, string>) => Promise<McpTransport>;
+}
+
 interface Connected {
   session: McpClientSession;
   /** Tool name → call. */
@@ -17,18 +81,53 @@ interface Connected {
   exposedAs: string;
 }
 
+interface GenerationToken {
+  epoch: number;
+  generation: number;
+}
+
 export class ExternalMcpManager {
   private connected = new Map<string, Connected>();
-  private inFlight = new Map<string, { generation: number; promise: Promise<Connected | null> }>();
+  private inFlight = new Map<string, { token: GenerationToken; promise: Promise<Connected | null> }>();
   private errors = new Map<string, string>();
-  private generation = 0;
+  private generationByServer = new Map<string, number>();
+  private closeEpoch = 0;
 
   /** `clientVersion` is the plugin version each session reports to its server. */
-  constructor(private configs: () => McpServerConfig[], private clientVersion = "unknown") {}
+  constructor(
+    private configs: () => McpServerConfig[],
+    private clientVersion = "unknown",
+    private options: ExternalMcpManagerOptions = {},
+  ) {}
+
+  private tokenFor(key: string): GenerationToken {
+    return { epoch: this.closeEpoch, generation: this.generationByServer.get(key) ?? 0 };
+  }
+
+  private bumpServer(key: string): GenerationToken {
+    const generation = (this.generationByServer.get(key) ?? 0) + 1;
+    this.generationByServer.set(key, generation);
+    return { epoch: this.closeEpoch, generation };
+  }
+
+  private isCurrent(key: string, token: GenerationToken): boolean {
+    return this.closeEpoch === token.epoch && (this.generationByServer.get(key) ?? 0) === token.generation;
+  }
 
   /** Last connection error per server name (for the settings status line). */
   errorFor(name: string): string | undefined {
     return this.errors.get(name);
+  }
+
+  /** A keychain update can change authorization without changing the config. */
+  invalidate(name: string): void {
+    const key = name.trim();
+    this.bumpServer(key);
+    this.inFlight.delete(key);
+    this.errors.delete(key);
+    const cached = this.connected.get(key);
+    this.connected.delete(key);
+    if (cached) void cached.session.close().catch(() => {});
   }
 
   private async connect(config: McpServerConfig): Promise<Connected> {
@@ -36,19 +135,32 @@ export class ExternalMcpManager {
     if (config.transport === "http") {
       const url = config.url.trim();
       if (!url) throw new Error("No server URL set.");
-      transport = createHttpMcpTransport(url, {}, async (req) => {
-        const res = await requestUrl({ url: req.url, method: req.method, headers: req.headers, body: req.body, throw: false });
-        return { status: res.status, headers: { ...res.headers }, body: res.text };
-      });
+      const headers = this.options.resolveHeaders?.(config) ?? {};
+      transport = this.options.createTransport
+        ? await this.options.createTransport(config, headers)
+        : createHttpMcpTransport(url, headers, async (req) => {
+            const res = await requestUrl({ url: req.url, method: req.method, headers: req.headers, body: req.body, throw: false });
+            return { status: res.status, headers: { ...res.headers }, body: res.text };
+          });
     } else {
       if (Platform.isMobile) throw new Error("stdio servers run only on desktop — use an HTTP server URL on mobile.");
       const command = config.command.trim();
       if (!command) throw new Error("No server command set.");
-      const { createStdioMcpTransport } = await import("./stdioTransport");
-      transport = await createStdioMcpTransport(command, config.args.trim() ? config.args.trim().split(/\s+/) : []);
+      if (this.options.createTransport) {
+        transport = await this.options.createTransport(config, {});
+      } else {
+        const { createStdioMcpTransport } = await import("./stdioTransport");
+        transport = await createStdioMcpTransport(command, splitArgs(config.args));
+      }
     }
     const session = new McpClientSession(transport, this.clientVersion);
-    const tools = await session.listTools();
+    let tools: McpToolDef[];
+    try {
+      tools = await session.listTools();
+    } catch (error) {
+      await session.close().catch(() => {});
+      throw error;
+    }
     // `exposedAs` is the sanitized segment the model actually calls
     // (mcp__<exposedAs>__<tool>), so `call()` can match the parsed name back.
     return { session, tools, exposedAs: sanitizeServerName(config.name.trim()) };
@@ -61,15 +173,15 @@ export class ExternalMcpManager {
     const existing = this.inFlight.get(key);
     if (existing) return existing.promise;
 
-    const generation = this.generation;
-    const entry: { generation: number; promise: Promise<Connected | null> } = {
-      generation,
+    const token = this.tokenFor(key);
+    const entry: { token: GenerationToken; promise: Promise<Connected | null> } = {
+      token,
       promise: Promise.resolve(null),
     };
     entry.promise = (async () => {
       try {
         const conn = await this.connect(config);
-        if (generation !== this.generation) {
+        if (!this.isCurrent(key, token)) {
           await conn.session.close().catch(() => {});
           return null;
         }
@@ -77,7 +189,7 @@ export class ExternalMcpManager {
         this.errors.delete(key);
         return conn;
       } catch (e) {
-        if (generation === this.generation) this.errors.set(key, e instanceof Error ? e.message : String(e));
+        if (this.isCurrent(key, token)) this.errors.set(key, e instanceof Error ? e.message : String(e));
         return null;
       } finally {
         if (this.inFlight.get(key) === entry) this.inFlight.delete(key);
@@ -114,16 +226,16 @@ export class ExternalMcpManager {
 
   /** One-shot settings test: connect (fresh) and report the tool count. */
   async test(config: McpServerConfig): Promise<{ ok: boolean; message: string }> {
+    const key = config.name.trim();
     // A manual test is an explicit fresh connection and supersedes any lazy
-    // discovery still in flight for the previous configuration.
-    const generation = ++this.generation;
+    // discovery still in flight for this server without cancelling others.
+    const token = this.bumpServer(key);
     try {
-      const key = config.name.trim();
       const existing = this.connected.get(key);
       if (existing) await existing.session.close().catch(() => {});
       this.connected.delete(key);
       const conn = await this.connect(config);
-      if (generation !== this.generation) {
+      if (!this.isCurrent(key, token)) {
         await conn.session.close().catch(() => {});
         return { ok: false, message: "Connection test was cancelled." };
       }
@@ -132,14 +244,14 @@ export class ExternalMcpManager {
       return { ok: true, message: `Connected — ${conn.tools.length} tool${conn.tools.length === 1 ? "" : "s"} exposed.` };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      this.errors.set(config.name.trim(), message);
+      if (this.isCurrent(key, token)) this.errors.set(key, message);
       return { ok: false, message };
     }
   }
 
   /** Drop every session (settings changed servers / plugin unload). */
   async close(): Promise<void> {
-    this.generation++;
+    this.closeEpoch++;
     const connected = Array.from(this.connected.values());
     const pending = Array.from(this.inFlight.values(), ({ promise }) => promise);
     this.connected.clear();

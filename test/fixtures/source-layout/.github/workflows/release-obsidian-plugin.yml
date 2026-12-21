@@ -29,6 +29,13 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Require the pinned Obsidian Agent registry
+        run: |
+          if [ ! -f claude-plugin/capabilities.json ]; then
+            echo "::error::The pinned Obsidian Agent registry is required for release verification."
+            exit 1
+          fi
+
       # `skip` covers the mirror side only. An already-published community-store
       # release is a backfill, not a re-cut, so the run continues and finishes
       # the CAVI artifact and its dispatch — both are idempotent.

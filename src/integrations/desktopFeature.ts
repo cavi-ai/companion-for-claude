@@ -88,9 +88,9 @@ export class DesktopFeature {
   async refreshConnection(port: number, token: string): Promise<void> {
     if (Platform.isMobile) return;
     const { adapter, platform, env, homeDir } = this.desktopEnvironment();
-    if (platform !== "darwin" && platform !== "win32") return;
+    if (platform !== "darwin" && platform !== "win32" && platform !== "linux") return;
     const module = await this.deps.runtimeLoader();
-    const runtime = await module.createNodeDesktopRuntime(platform, homeDir, { APPDATA: env.APPDATA });
+    const runtime = await module.createNodeDesktopRuntime(platform, homeDir, { APPDATA: env.APPDATA, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME });
     await runtime.refreshConnection?.({ port, token, vault: { name: this.app.vault.getName(), path: adapter.getBasePath() } });
   }
 
@@ -111,7 +111,7 @@ export class DesktopFeature {
     const { adapter, platform, env, homeDir } = this.desktopEnvironment();
     const module = await this.deps.runtimeLoader();
     const vault = { name: this.app.vault.getName(), path: adapter.getBasePath() };
-    const runtime = await module.createNodeDesktopRuntime(platform, homeDir, { APPDATA: env.APPDATA }, this.claudeCodeBridgeInput(env), vault);
+    const runtime = await module.createNodeDesktopRuntime(platform, homeDir, { APPDATA: env.APPDATA, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME }, this.claudeCodeBridgeInput(env), vault);
     return new DesktopIntegrationCoordinator({
       runtime,
       providerReady: () => this.deps.router().anthropic.hasCredentials() || this.settings.chatBackend !== "claude",

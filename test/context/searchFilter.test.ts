@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { describeFilter, hitMetadata, matchesSearchFilter, normalizeProjectRef, parseSearchFilter } from "../../src/context/searchFilter";
+import { sourceFrontmatter } from "../../src/sources/sourceNote";
+import { mergeSourceMarkdown, sourceProperties } from "../../src/sources/frontmatterMerge";
 
 describe("parseSearchFilter", () => {
   it("returns null when no filter is set and strips a leading # from tag", () => {
@@ -78,5 +80,52 @@ describe("hitMetadata / describeFilter", () => {
   });
   it("names active filters", () => {
     expect(describeFilter({ type: "evidence", tag: "ml" })).toBe("type: evidence, tag: ml");
+    expect(describeFilter({ curation_status: "inbox" })).toBe("curation_status: inbox");
+  });
+});
+
+describe("curation_status metadata & filtering (PR-5.3)", () => {
+  it("parses only valid curation_status values case-insensitively", () => {
+    expect(parseSearchFilter({ curation_status: " INBOX " })).toEqual({ curation_status: "inbox" });
+    expect(parseSearchFilter({ curation_status: "Promoted" })).toEqual({ curation_status: "promoted" });
+    expect(parseSearchFilter({ curation_status: "rejected" })).toEqual({ curation_status: "rejected" });
+    expect(parseSearchFilter({ curation_status: "archived" })).toBeNull();
+  });
+
+  it("matches curation_status case-insensitively and excludes legacy notes only when explicitly filtered", () => {
+    const legacy = { type: "article" };
+    const inbox = { type: "article", curation_status: "inbox" };
+    const promoted = { type: "article", curation_status: "Promoted" };
+
+    expect(matchesSearchFilter(legacy, [], { type: "article" })).toBe(true);
+    expect(matchesSearchFilter(legacy, [], { curation_status: "inbox" })).toBe(false);
+    expect(matchesSearchFilter(inbox, [], { curation_status: "inbox" })).toBe(true);
+    expect(matchesSearchFilter(promoted, [], { curation_status: "promoted" })).toBe(true);
+    expect(matchesSearchFilter(promoted, [], { curation_status: "inbox" })).toBe(false);
+    expect(hitMetadata(inbox)).toContain("curation_status: inbox");
+  });
+
+  it("sets curation_status: inbox on new enriched sources and preserves promoted/rejected on re-enrich", () => {
+    const fm = sourceFrontmatter(
+      {
+        type: "article",
+        fields: { title: "A", summary: "S" },
+        provenance: { url: "https://example.test", capturedAt: "2026-12-18", schemaVersion: 1, enrichedBy: "claude" },
+      },
+      ["source"],
+    );
+    expect(fm.curation_status).toBe("inbox");
+
+    const promotedDoc = "---\ntype: article\ncuration_status: promoted\ntitle: A\n---\n\nBody\n";
+    const reEnrichedPromoted = mergeSourceMarkdown(promotedDoc, fm);
+    expect(sourceProperties(reEnrichedPromoted).curation_status).toBe("promoted");
+
+    const rejectedDoc = "---\ntype: article\ncuration_status: rejected\ntitle: A\n---\n\nBody\n";
+    const reEnrichedRejected = mergeSourceMarkdown(rejectedDoc, fm);
+    expect(sourceProperties(reEnrichedRejected).curation_status).toBe("rejected");
+
+    const legacyDoc = "---\ntype: article\ntitle: A\n---\n\nBody\n";
+    const enrichedLegacy = mergeSourceMarkdown(legacyDoc, fm);
+    expect(sourceProperties(enrichedLegacy).curation_status).toBe("inbox");
   });
 });

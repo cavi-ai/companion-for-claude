@@ -1,6 +1,8 @@
 // Tidy proposes bounded prose replacements. Omitted output never deletes a note.
 import { applyPlan, parseProposedEdits, planEdits } from "../edit/diff";
 import { maskNonProse } from "../links/unlinkedMentions";
+import { replyJson } from "../providers/replyJson";
+import { isRecord } from "../records";
 
 export const LINT_SYSTEM =
   "You are a meticulous markdown copyeditor. Propose small spelling, grammar and spacing corrections without changing meaning or facts. " +
@@ -34,10 +36,8 @@ function editableProse(content: string): string {
 /** Only a complete edit envelope is accepted; all content outside edits survives verbatim. */
 export function parseLintResponse(raw: string, original: string): string | null {
   const error = (): Error => new Error("The copyedit reply was incomplete or changed protected content. The note was not changed. Retry Tidy.");
-  const json = raw.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/, "$1");
-  let value: unknown;
-  try { value = JSON.parse(json); } catch { throw error(); }
-  if (!value || typeof value !== "object") throw error();
+  const value = replyJson(raw, isRecord);
+  if (!value) throw error();
   const envelope = value as { complete?: unknown; edits?: unknown };
   if (envelope.complete !== true || !Array.isArray(envelope.edits)) throw error();
   if (envelope.edits.length === 0) return null;

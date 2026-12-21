@@ -13,6 +13,7 @@ export interface CliSignInProvider {
   hasCredentials(): boolean;
   available(): boolean;
   refresh(): Promise<unknown>;
+  probe?(): { executable: string; version: string; loggedIn: boolean; method: string } | null;
 }
 
 export interface CliArgvInput {
@@ -45,7 +46,7 @@ export interface CliCompletionArgvInput {
  * truncating to one silently drops tool calls. Every backend returns 0-N events per line.
  */
 export interface CliBackend {
-  readonly id: "claude-cli" | "codex-cli" | "opencode-cli";
+  readonly id: "claude-cli" | "codex-cli" | "opencode-cli" | "agy-cli";
   readonly label: string;
   readonly binary: string;
   /** "persistent": one process per conversation, fed over stdin (claude). "per-turn": one process per run(), prompt as an argv (codex, opencode). */
@@ -64,4 +65,8 @@ export interface CliBackend {
   parseLine(line: string): CliEvent[];
   /** The stream-json line (or backend-native message) for the request's last user message. Backends without stdin messaging return null; the caller appends the message to argv/env instead. */
   userMessageLine?(req: CompletionRequest, transcript: string | null): string | null;
+  /** Optional prompt text to pipe to stdin for per-turn backends instead of placing it in argv. */
+  stdinPrompt?(input: CliArgvInput): string | null;
+  /** Optional prompt text to pipe to stdin for single-turn completions on per-turn backends. */
+  completionStdinPrompt?(input: CliCompletionArgvInput): string | null;
 }

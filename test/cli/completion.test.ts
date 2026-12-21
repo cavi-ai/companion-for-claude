@@ -5,7 +5,7 @@ import { claudeBackend } from "../../src/cli/backends/claude";
 import { codexBackend } from "../../src/cli/backends/codex";
 import type { CompletionRequest } from "../../src/providers/types";
 
-class FakeStdin {
+class FakeStdin extends EventEmitter {
   writes: string[] = [];
   ended = false;
   write(chunk: string): boolean { this.writes.push(chunk); return true; }
@@ -134,16 +134,27 @@ describe("runCliCompletion", () => {
     expect(t.children[0]!.signals[0]).toBe("SIGTERM");
   });
 
-  it("codex per-turn: folds the prompt into argv and resolves accumulated text on exit 0", async () => {
+  it("codex per-turn: pipes the prompt over stdin with '-' in argv and resolves accumulated text on exit 0", async () => {
     const t = setup(codexBackend);
     const p = runCliCompletion(t.deps, req, "/v");
     await tick();
     const c = t.children[0]!;
-    expect(t.argvs[0]!.at(-1)).toBe("sys\n\nhello");
-    expect(c.stdin.writes).toHaveLength(0);
+    expect(t.argvs[0]!.at(-1)).toBe("-");
+    expect(c.stdin.writes).toEqual(["sys\n\nhello"]);
     expect(c.stdin.ended).toBe(true);
     feed(c, '{"type":"item.completed","item":{"type":"agent_message","text":"hi there"}}\n');
     c.emit("exit", 0);
     await expect(p).resolves.toBe("hi there");
+  });
+
+  it("rejects a Codex pipe error and terminates the child", async () => {
+    const { deps, children } = setup(codexBackend);
+    const completion = runCliCompletion(deps, req, "/v");
+    const rejected = expect(completion).rejects.toThrow("Could not write to Codex: EPIPE");
+    const child = children[0]!;
+    child.stdin.emit("error", new Error("EPIPE"));
+    expect(child.signals).toEqual(["SIGTERM"]);
+    child.emit("exit", 1);
+    await rejected;
   });
 });

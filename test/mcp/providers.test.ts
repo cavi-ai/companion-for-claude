@@ -79,6 +79,29 @@ describe("substrateResourceProvider", () => {
     expect(await p.read("obsidian://research/%E0%A4%A.md")).toBeNull();
     expect(p.templates()).toEqual([{ uriTemplate: "obsidian://research/{project}", name: "research-project", description: "Research project snapshot by project note path", mimeType: "application/json" }]);
   });
+
+  it("exposes obsidian://active in list and read only when an active note snapshot exists", async () => {
+    const app = new App();
+    const empty = substrateResourceProvider(app as never, {
+      call: async () => JSON.stringify({ types: [] }),
+      memoryPath,
+      activeNote: () => null,
+    });
+    expect((await empty.list()).resources).toEqual([]);
+    expect(await empty.read("obsidian://active")).toBeNull();
+
+    const active = substrateResourceProvider(app as never, {
+      call: async () => JSON.stringify({ types: [] }),
+      memoryPath,
+      activeNote: async () => ({ path: "Notes/Current.md", selection: "selected phrase", excerpt: "# Current" }),
+    });
+    expect((await active.list()).resources.map((r) => r.uri)).toEqual(["obsidian://active"]);
+    expect(await active.read("obsidian://active")).toEqual({
+      uri: "obsidian://active",
+      mimeType: "application/json",
+      text: JSON.stringify({ path: "Notes/Current.md", selection: "selected phrase", excerpt: "# Current" }),
+    });
+  });
 });
 
 describe("composeResourceProviders", () => {

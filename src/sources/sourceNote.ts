@@ -8,6 +8,7 @@ export function sourceFrontmatter(record: SourceRecord, baseTags: string[], reso
   if (record.provenance.url) fm.url = record.provenance.url;
   if (record.provenance.assetPath) fm.asset = record.provenance.assetPath;
   fm.source_enriched = true;
+  fm.curation_status = "inbox";
   fm.schema_version = record.provenance.schemaVersion;
   fm.captured_at = record.provenance.capturedAt;
   fm.enriched_by = record.provenance.enrichedBy;

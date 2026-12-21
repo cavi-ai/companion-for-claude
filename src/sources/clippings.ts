@@ -3,12 +3,12 @@
 // research themes in a folder. Each enriches what it needs through the source
 // pipeline, asks the model once per batch, and shows a review before writing.
 
-import { TFile, TFolder, normalizePath, type App } from "obsidian";
+import { Platform, TFile, TFolder, normalizePath, parseYaml, type App } from "obsidian";
 import { CompanionNotice as Notice } from "../notice";
 import type { ActivityStore } from "../activity/store";
 import { beginActivity } from "../activity/progress";
 import { noteExcerpt } from "../markdown/excerpt";
-import { stripFrontmatter } from "../markdown/frontmatter";
+import { readFrontmatter, stripFrontmatter } from "../markdown/frontmatter";
 import type { ProviderRouter } from "../providers/router";
 import { UtilityUnavailableError } from "../providers/endpointPolicy";
 import type { ProviderId } from "../providers/types";
@@ -29,7 +29,7 @@ import { OrganizeReviewModal } from "../view/OrganizeReviewModal";
 import { TriageFolderModal } from "../view/TriageFolderModal";
 import type { SourceEnrichmentController } from "./controller";
 import type { EnrichDiagnostics } from "./enrichDiagnostics";
-import { typedInboxItems, type InboxFileEntry } from "./inbox";
+import { ExtractError } from "./extract";
 import {
   buildFolderOrganizePrompt,
   currentDomainOf,
@@ -55,6 +55,8 @@ export interface ClippingsDeps {
 }
 
 export class ClippingsController {
+  private organizingClippings = false;
+
   constructor(private deps: ClippingsDeps) {}
 
   private get app(): App {
@@ -106,63 +108,65 @@ export class ClippingsController {
    * clip, review the proposed rename+move plan, then apply the accepted subset.
    */
   async organizeClippings(): Promise<void> {
+    if (this.organizingClippings) return;
     const settings = this.deps.settings();
     const inbox = settings.sourceInboxFolder.replace(/\/+$/, "");
     const base = settings.clipOrganizedFolder.replace(/\/+$/, "");
     const files = this.app.vault
       .getMarkdownFiles()
-      .filter((f) => (f.path === inbox || f.path.startsWith(`${inbox}/`)) && !(base && (f.path === base || f.path.startsWith(`${base}/`))));
+      .filter((f) => inbox && f.path.startsWith(`${inbox}/`) && !(base && (f.path === base || f.path.startsWith(`${base}/`))));
     if (files.length === 0) {
       new Notice(`No clippings found in ${inbox}/.`);
       return;
     }
 
-    const pending = beginActivity(this.deps.activity(), `Organizing ${files.length} clipping${files.length === 1 ? "" : "s"}…`);
+    this.organizingClippings = true;
+    let pending: ReturnType<typeof beginActivity> | undefined;
     try {
-      // 1) Enrich anything not yet enriched. A failed/denied item aborts the
-      // organizer so it cannot be sent through another provider or defaulted
-      // into a misleading misc move.
-      for (const file of files) {
-        pending.setMessage(file.path);
-        const content = await this.app.vault.cachedRead(file);
-        if (!isSourceEnriched(content)) {
-          const outcome = await this.deps.enrichment().enrichFile(file);
-          if (outcome.status !== "enriched") {
-            const detail = outcome.status === "failed" ? outcome.error.message : outcome.reason;
-            pending.fail(detail);
-            new Notice(`Organizing stopped — ${detail}`);
-            return;
-          }
-        }
-      }
-
-      // 2) Candidates are the clips the Inbox view lists as enriched — the
-      // same selection recurses into inbox subfolders, so a clip already
-      // filed under Clippings/<topic>/ carries that folder as currentDomain
-      // instead of being reclassified from scratch.
-      const entries: InboxFileEntry[] = this.app.vault.getMarkdownFiles().map((f) => ({
-        path: f.path,
-        basename: f.basename,
-        ext: f.extension,
-        frontmatter: this.app.metadataCache.getFileCache(f)?.frontmatter,
-        mtime: f.stat?.mtime,
-      }));
-      const typedPaths = new Set(typedInboxItems(entries, inbox, base).map((i) => i.path));
-      const candidateFiles = files.filter((f) => typedPaths.has(f.path));
+      pending = beginActivity(this.deps.activity(), `Organizing ${files.length} clipping${files.length === 1 ? "" : "s"}…`, "vault-task", "clippings:organize");
       const candidates: OrganizeCandidate[] = [];
       const titles = new Map<string, string>();
       const currentDomains = new Map<string, string>();
-      for (const file of candidateFiles) {
-        const fm = this.app.metadataCache.getFileCache(file)?.frontmatter as Record<string, unknown> | undefined;
-        const title = typeof fm?.title === "string" && fm.title.trim() ? fm.title.trim() : file.basename;
-        const summary = typeof fm?.summary === "string" ? fm.summary.trim() : "";
-        const currentDomain = currentDomainOf(file.path, inbox);
-        titles.set(file.path, title);
-        if (currentDomain) currentDomains.set(file.path, currentDomain);
-        candidates.push({ path: file.path, title, summary, ...(currentDomain ? { currentDomain } : {}) });
+      const enrichmentFailures: string[] = [];
+      for (const file of files) {
+        pending.setMessage(file.path);
+        try {
+          let fm = readFrontmatter(await this.app.vault.read(file), parseYaml);
+          if (fm?.source_enriched !== true) {
+            const outcome = await this.deps.enrichment().enrichFile(file);
+            if (outcome.status === "failed") throw outcome.error;
+            if (outcome.status === "skipped") {
+              enrichmentFailures.push(outcome.reason);
+              continue;
+            }
+            // Obsidian's metadata cache may still describe the previous version.
+            fm = readFrontmatter(await this.app.vault.read(file), parseYaml);
+            if (fm?.source_enriched !== true) throw new Error(`${file.basename} is missing its enrichment marker.`);
+          }
+          const title = typeof fm.title === "string" && fm.title.trim() ? fm.title.trim() : file.basename;
+          const summary = typeof fm.summary === "string" ? fm.summary.trim() : "";
+          const currentDomain = currentDomainOf(file.path, inbox);
+          titles.set(file.path, title);
+          if (currentDomain) currentDomains.set(file.path, currentDomain);
+          candidates.push({ path: file.path, title, summary, ...(currentDomain ? { currentDomain } : {}) });
+        } catch (error) {
+          if (error instanceof UtilityUnavailableError || (Platform.isMobile && error instanceof ExtractError)) {
+            pending.fail(error.message);
+            new Notice(`Organizing stopped — ${error.message}`);
+            return;
+          }
+          enrichmentFailures.push(error instanceof Error ? error.message : String(error));
+        }
       }
 
-      // 3) Chunked batch inference for the whole set; Clippings/* subfolders
+      const firstFailure = enrichmentFailures[0];
+      if (candidates.length === 0 && firstFailure !== undefined) {
+        pending.fail(firstFailure);
+        new Notice(`Organizing stopped — ${firstFailure}`);
+        return;
+      }
+
+      // Chunked batch inference for the whole set; Clippings/* subfolders
       // count as existing folders too so the model can keep clips in place.
       const parentPaths = this.app.vault.getMarkdownFiles().map((f) => f.parent?.path ?? "");
       const existingFolders = [...new Set([...relativeFolders(parentPaths, base), ...relativeFolders(parentPaths, inbox)])];
@@ -174,7 +178,7 @@ export class ClippingsController {
         return;
       }
 
-      // 4) A candidate already filed in a subfolder keeps that folder when
+      // A candidate already filed in a subfolder keeps that folder when
       // inference leaves it unresolved; a root-level unresolved candidate is
       // skipped from the plan.
       const fallback = resolveUnresolvedWithCurrentFolder(inferResult.unresolved, currentDomains);
@@ -188,27 +192,31 @@ export class ClippingsController {
         return;
       }
 
-      // 5) Review, then apply the accepted subset.
+      // Review, then apply the accepted subset.
       const moves = planOrganizeMoves(proposals, titles, {
         baseFolder: base,
         taken: (p) => this.app.vault.getAbstractFileByPath(p) !== null,
         existingFolders,
       });
+      const skippedEnrichNote = enrichmentFailures.length > 0
+        ? ` ${enrichmentFailures.length} clip${enrichmentFailures.length === 1 ? "" : "s"} couldn't be enriched and stayed in ${inbox}/.`
+        : "";
       pending.finish();
       if (moves.length === 0) {
-        new Notice("Everything is already named and filed.");
+        new Notice(`Everything is already named and filed.${skippedEnrichNote}`);
         return;
       }
       await this.reviewMoves(moves, skipped.length, async (accepted) => {
         const { moved, failed } = await applyOrganizeMoves(this.app, accepted);
         const failedNote = failed.length > 0 ? ` ${failed.length} failed — ${failed[0]!.error}` : "";
-        new Notice(`Organized ${moved} clipping${moved === 1 ? "" : "s"} into ${base}/.${failedNote}`);
+        new Notice(`Organized ${moved} clipping${moved === 1 ? "" : "s"} into ${base}/.${failedNote}${skippedEnrichNote}`);
       });
     } catch (error) {
-      pending.fail(error);
+      pending?.fail(error);
       throw error;
     } finally {
-      pending.finish();
+      this.organizingClippings = false;
+      pending?.finish();
     }
   }
 
@@ -306,11 +314,15 @@ export class ClippingsController {
         }
         const raw = await this.deps.enrichment().runEnrich(file, false);
         // A denied or fail-closed utility is systemic: nothing may reach the chat model after it.
-        const outcome: EnrichOutcomeLike = raw.status === "failed" && raw.error instanceof UtilityUnavailableError
-          ? { status: "skipped", reason: raw.error.message }
+        if (raw.status === "failed" && raw.error instanceof UtilityUnavailableError) {
+          results.push({ path: file.path, outcome: { status: "skipped", reason: raw.error.message } });
+          break;
+        }
+        // Per-file skips (e.g. empty notes) drop only that clip rather than blocking the queue.
+        const outcome: EnrichOutcomeLike = raw.status === "skipped"
+          ? { status: "failed", error: new Error(raw.reason) }
           : raw;
         results.push({ path: file.path, outcome });
-        if (outcome.status === "skipped") break;
       }
       const partition = partitionEnrichOutcomes(results);
       if (partition.stopReason) {

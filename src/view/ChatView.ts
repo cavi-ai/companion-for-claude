@@ -3,30 +3,23 @@ import { ItemView, MarkdownView, Platform, WorkspaceLeaf, setIcon, type ViewStat
 import type { ChatViewHost } from "./chat/hosts";
 import type { ChatMessage, ContextToggles } from "../types";
 import { errorMessage } from "../records";
-import { effectiveToggles } from "./chat/contextScope";
-import type { AgentTurnHandlers, AgentTurnResult } from "../agent/loop";
-import { continuationFor, shouldAutoContinue } from "./chat/continuation";
+import { continuationFor } from "./chat/continuation";
 import { watchAttachmentRenames } from "./chat/attachmentRenames";
 import { cliEntries } from "./chat/cliEntries";
-import { readTurnMedia, rememberTurnMedia, readTurnContext, rememberTurnContext, type TurnContextAttachments } from "../chat/turnSources";
-import { preflightTurn, startTurn, turnPersistence, turnHistory } from "../chat/turnStart";
-import { selectedModelValue } from "./chat/modelCatalog";
-import { historyHasMedia, loadHistoryMedia, projectRequestMessages, type HistoryMedia } from "../chat/mediaHistory";
-import { loadMediaBlocks } from "./chat/mediaBlocks";
+import { readTurnMedia, readTurnContext } from "../chat/turnSources";
 import { compactMessages, type Conversation } from "../conversations/store";
 import { resolveModelId } from "../claude/models";
 import { type ChatControls, defaultChatControls } from "../claude/chatControls";
-import { routeTurn } from "../providers/chatTurn";
 import { SlashMenu } from "./SlashMenu";
 import type { ChatModeState } from "./chat/chatMode";
 import { ChatSession, type TurnState } from "./chat/chatSession";
 import { type AttachedPage } from "../context/urlContext";
 import { SKILLS } from "../workflows/skillRegistry.generated";
 import { composeSkillPrompt, parseSkillInvocation, skillDisplay } from "../skills/compose";
-import { gatherContext, type AttachedPath } from "../context/vaultContext";
+import { type AttachedPath } from "../context/vaultContext";
 import { type MediaAttachment } from "../context/attachments";
 import { type AtItem } from "../context/atMention";
-import { projectSearchScope, type ChatProject } from "../projects/model";
+import { type ChatProject } from "../projects/model";
 import { credentialSetupInputs, needsCredentialSetup } from "../providers/setupState";
 import { EMPTY_SESSION, type SessionUsage } from "../usage/tokens";
 import { type TokenUsage } from "../claude/sse";
@@ -43,6 +36,7 @@ import { pinChatAboveKeyboard } from "./chat/keyboardPin";
 import { reserveHostStatusBar } from "./chat/hostInsets";
 import { Transcript } from "./chat/Transcript";
 import { TurnRunners } from "./chat/turnRunners";
+import { TurnExecution, type TurnRunOptions } from "./chat/turnExecution";
 import { ChatProjectBinding } from "./chat/projectBinding";
 import { SetupCard } from "./chat/SetupCard";
 import { SlashRunner } from "./chat/slashRunner";
@@ -69,6 +63,7 @@ export class ChatView extends ItemView {
   private set messages(v: ChatMessage[]) { this.chat.messages = v; }
   private transcript: Transcript;
   private runners: TurnRunners;
+  private execution: TurnExecution;
   private projects: ChatProjectBinding;
   private slash: SlashRunner;
   private renderer: VersionedMarkdownRenderer;
@@ -134,21 +129,14 @@ export class ChatView extends ItemView {
   private lastDisplay: string | undefined = undefined;
   private get slashMenu(): SlashMenu { return this.composer.slashMenu; }
   private set slashMenu(v: SlashMenu) { this.composer.slashMenu = v; }
-  /** The chat project this.conversationId is scoped to (null = none), kept in sync with the conversation. */
-  private get currentChatProject(): ChatProject | null { return this.chat.project; }
-  private set currentChatProject(v: ChatProject | null) { this.chat.project = v; }
   /** Which trigger ("@" or "#") the open at-menu is currently showing matches for. */
   private get activeMenuTrigger(): "@" | "#" { return this.composer.activeMenuTrigger; }
   private set activeMenuTrigger(v: "@" | "#") { this.composer.activeMenuTrigger = v; }
-  /** Per-turn overrides from a prompt template; reset at the start of each run. */
+  /** Per-turn override from a prompt template; reset at the start of each run. */
   private turnModelOverride: string | null = null;
-  private turnContextOverride: Partial<ContextToggles> | null = null;
   /** Web pages attached via "Attach page content" (captured markdown). */
   private get attachedPages(): AttachedPage[] { return this.composer.attachedPages; }
   private set attachedPages(v: AttachedPage[]) { this.composer.attachedPages = v; }
-  /** Latest streamed text of the in-flight turn (for clean abort handling). */
-  private get _lastBuffer(): string { return this.turn.lastBuffer; }
-  private set _lastBuffer(v: string) { this.turn.lastBuffer = v; }
   /** The conversation this leaf shows; null for an unstarted "New chat tab". Persisted via getState/setState. */
   private conversationId: string | null = null;
   private readonly drafts = new ConversationDrafts(() => this.composer);
@@ -173,6 +161,11 @@ export class ChatView extends ItemView {
       renderEmptyState: () => this.renderEmptyState(),
       refreshModelLabel: () => this.refreshModelLabel(),
       openSettings: () => this.openSettings(),
+      openWizard: () => {
+        const onboarding = (plugin as { onboarding?: () => { openSetupWizard?: () => void } }).onboarding?.();
+        if (onboarding?.openSetupWizard) onboarding.openSetupWizard();
+        else this.openSettings();
+      },
     });
     this.renderer = new VersionedMarkdownRenderer(this.app, this);
     this.slash = new SlashRunner(this.app, plugin, {
@@ -247,6 +240,53 @@ export class ChatView extends ItemView {
       onWriteGrant: () => this.header.updateWriteGrantPill(),
       renderRecoverableEdit: (conversation) => this.transcript.renderRecoverableEdit(conversation),
       removeEditRecovery: () => this.messagesEl.querySelector(".cc-edit-recovery")?.remove(),
+    });
+    this.execution = new TurnExecution(this.app, plugin, this.chat, {
+      pastedImagesReady: () => this.composer.pastedImages.ready(),
+      draftGeneration: () => this.drafts.generation,
+      consumeDraft: (conversationId) => this.drafts.consume(conversationId),
+      conversationId: () => this.conversationId,
+      setConversationId: (id) => { this.conversationId = id; },
+      resumeCliSessionId: () => this.resumeCliSessionId,
+      continuationDepth: () => this.continuationDepth,
+      setTurnOverrides: ({ model, maxTokens }) => {
+        this.turnModelOverride = model;
+        this.maxTokensOverride = maxTokens;
+      },
+      attachedMedia: () => this.attachedMedia,
+      attachedPaths: () => this.attachedPaths,
+      attachedPages: () => this.attachedPages,
+      contextToggles: () => this.contextToggles,
+      pageContext: (pages) => this.composer.pageContext(pages),
+      mediaBlocks: (media, isCurrent) => this.composer.mediaBlocks(media, isCurrent),
+      noteContext: (paths, isCurrent) => this.composer.noteContext(paths, isCurrent),
+      clearSentMedia: (sent) => {
+        for (let i = this.attachedMedia.length - 1; i >= 0; i--) {
+          const item = this.attachedMedia[i];
+          if (item && sent.includes(item)) this.attachedMedia.splice(i, 1);
+        }
+        this.renderContextManager();
+      },
+      bindPendingProject: (conversationId) => this.projects.bindPending(conversationId),
+      refreshCurrentProject: () => this.projects.refreshCurrent(),
+      agentTurn: (...args) => this.runners.agentTurn(...args),
+      streamTurn: (...args) => this.runners.streamTurn(...args),
+      refreshBackendPill: () => { void this.refreshBackendPill(); },
+      refreshTabTitle: () => this.refreshTabTitle(),
+      setSending: (sending) => this.setSending(sending),
+      clearInterruptedTurnRow: () => this.transcript.clearInterruptedTurnRow(),
+      renderRegeneratedHistory: (messages) => {
+        this.messagesEl.empty();
+        for (const message of messages) this.renderStoredMessage(message);
+      },
+      renderUserMessage: (text, opts) => this.transcript.renderMessage("user", text, opts),
+      annotateContext: (sources) => this.transcript.annotateContext(sources),
+      beginAssistantRender: (wantThinking) => {
+        const { bubble, body } = this.transcript.createAssistantBubble();
+        return (conversationId, turnService) => this.transcript.startTurnRendering(conversationId, bubble, body, wantThinking, turnService);
+      },
+      renderInterruptedTurn: (conversation) => this.transcript.renderInterruptedTurn(conversation),
+      resumeInterruptedTurn: (conversation) => this.resumeInterruptedTurn(conversation),
     });
     this.composer = new Composer(this.app, plugin, this.chat, {
       applyChatFontSize: (...args) => this.applyChatFontSize(...args),
@@ -622,207 +662,8 @@ export class ChatView extends ItemView {
     }
   }
 
-  private async run(userText: string, display?: string, maxTokens?: number, opts?: { model?: string; context?: Partial<ContextToggles>; regenerate?: boolean; media?: MediaAttachment[]; sources?: TurnContextAttachments; submission?: DraftStart }): Promise<boolean> {
-    if (opts?.media === undefined && !this.composer.pastedImages.ready()) return false;
-    const generation = this.drafts.generation;
-    const selection = selectedModelValue(this.plugin.settings, this.controls?.model ?? resolveModelId(this.plugin.settings.model, this.plugin.settings.customModel), Platform.isMobile);
-    const previousConversation = this.conversationId ? this.plugin.conversations().list().find((entry) => entry.id === this.conversationId) : undefined;
-    const previousTurn = previousConversation?.activeTurn;
-    const before = previousTurn?.regenerating && previousTurn.state !== "running" ? previousConversation!.messages : this.messages;
-    const history = this.resumeCliSessionId ? [] : turnHistory({ messages: before, previousTurn, regenerate: !!opts?.regenerate }).messages;
-    const media = opts?.media ?? [...this.attachedMedia];
-    const paths = opts?.sources?.paths ?? [...this.attachedPaths];
-    const selectedPages = opts?.sources?.pages ?? [...this.attachedPages];
-    this.maxTokensOverride = maxTokens ?? null; // reset each turn
-    this.turnModelOverride = opts?.model ?? null;
-    this.turnContextOverride = opts?.context ?? null;
-    this._lastBuffer = ""; // never let a previous turn's partial leak into this one
-    void this.refreshBackendPill();
-    const router = this.plugin.router();
-    const backend = router.chatBackend;
-    const preflight = await preflightTurn({
-      backend, hasMedia: media.length > 0 || historyHasMedia(history),
-      chatProvider: () => router.chatProvider(),
-      chatCapabilities: () => router.chatCapabilities(),
-      anthropicHasCredentials: () => router.anthropic.hasCredentials(),
-      cliSignIn: () => {
-        const entry = cliEntries(router).find((e) => e.backend.id === backend);
-        return entry ? { label: entry.backend.label, signInHint: entry.backend.signInHint, available: () => entry.provider.available(), refresh: () => entry.provider.refresh() } : null;
-      },
-    });
-    if (this.drafts.generation !== generation || selection !== selectedModelValue(this.plugin.settings, this.controls?.model ?? resolveModelId(this.plugin.settings.model, this.plugin.settings.customModel), Platform.isMobile)) return false;
-    if (!preflight.ok) {
-      new Notice(preflight.notice);
-      return false;
-    }
-    const { provider, model, caps } = preflight;
-    if (preflight.reprobed) void this.refreshBackendPill();
-
-    const pages = this.composer.pageContext(selectedPages);
-    if (!pages) return false;
-    const blocks = media.length ? await this.composer.mediaBlocks(media, () => this.drafts.generation === generation) : [];
-    if (!blocks || this.drafts.generation !== generation) return false;
-    let historyMedia: HistoryMedia;
-    try { historyMedia = await loadHistoryMedia(history, items => loadMediaBlocks(this.app, items)); }
-    catch (error) { if (this.drafts.generation === generation) new Notice(`Request not sent. ${errorMessage(error)}`); return false; }
-    if (this.drafts.generation !== generation) return false;
-    const notes = paths.length ? await this.composer.noteContext(paths, () => this.drafts.generation === generation) : [];
-    if (!notes || this.drafts.generation !== generation) return false;
-
-    const started = await startTurn((conversationId, messages, input) => this.plugin.conversations().beginTurn(conversationId, messages, input), {
-      conversationId: this.conversationId,
-      messages: before,
-      previousTurn,
-      user: { content: userText, media: rememberTurnMedia(media), contextAttachments: rememberTurnContext(paths, pages), ...(display !== undefined ? { display } : {}) },
-      backend,
-      model: this.turnModelOverride ?? model,
-      mode: this.mode.mode,
-      continuationDepth: this.continuationDepth,
-      regenerate: !!opts?.regenerate,
-      ownership: { current: () => this.drafts.generation === generation, interruptTurn: (...args) => this.plugin.conversations().interruptTurn(...args) },
-    });
-    if (!started.ok) {
-      new Notice(started.notice);
-      return false;
-    }
-    this.transcript.clearInterruptedTurnRow();
-    const { turn, turnMessages } = started;
-    if (!caps.cli) this.plugin.invalidateCliSession(turn.conversationId);
-    if (opts?.regenerate) {
-      this.messagesEl.empty();
-      for (const message of started.regenerating ? before : started.messages.slice(0, -1)) this.renderStoredMessage(message);
-    }
-    this.messages = started.messages;
-    this.drafts.consume(this.conversationId);
-    this.conversationId = turn.conversationId;
-    this.refreshTabTitle();
-    this.currentTurn = turn;
-    this.abort = new AbortController();
-    const controller = this.abort;
-    const unregister = this.plugin.conversations().registerTurn(turn.conversationId, turn.turnId, () => {
-      controller.abort();
-      if (this.currentTurn?.turnId === turn.turnId) {
-        this.currentTurn = null;
-        this.unregisterCurrentTurn = null;
-        this.setSending(false);
-      }
-    });
-    this.unregisterCurrentTurn = unregister;
-    const keepCurrent = () => started.keepCurrent((notice) => { controller.abort(); unregister(); new Notice(notice); });
-    await this.projects.bindPending(turn.conversationId);
-    if (controller.signal.aborted || !await keepCurrent()) return false;
-    await this.projects.refreshCurrent();
-    if (controller.signal.aborted || !await keepCurrent()) return false;
-    this.setSending(true);
-    opts?.submission?.accepted();
-    this._turnUsage = null;
-    if (!started.regenerating) this.transcript.renderMessage("user", display ?? userText, { command: display !== undefined, prompt: userText });
-
-    // Agent mode needs a provider that round-trips tool_use.
-    const toolCapable = await router.chatToolCapable();
-    if (controller.signal.aborted || !await keepCurrent()) return true;
-    this.mode.setCapable(this.plugin.settings.agentModeEnabled && toolCapable);
-    const agentActive = this.mode.capable;
-    if (this.plugin.settings.agentModeEnabled && !toolCapable && caps.local) {
-      new Notice(provider.id === "device" ? "On-device GPU models support text chat. Agent tools are off for this backend." : "The selected local model doesn't support tools, so the agent is off. Pick a tool-capable model (e.g. llama3.1, qwen3) in settings → Local models.", 8000);
-    }
-
-    // Agent tools replace pre-emptive vault search in the API context.
-    const toggles = effectiveToggles(this.contextToggles, this.turnContextOverride, agentActive);
-    // Project-pinned notes join this turn's context without changing the composer.
-    const pinnedPaths: AttachedPath[] = (this.currentChatProject?.pinned ?? [])
-      .filter((path) => !paths.some((a) => a.path === path))
-      .map((path) => ({ path, kind: "note" as const }));
-    const searchScope = this.currentChatProject ? projectSearchScope(this.currentChatProject) : undefined;
-    const ontology = toggles.linkedNotes || toggles.searchVault ? await this.plugin.loadedOntology() : null;
-    if (controller.signal.aborted || !await keepCurrent()) return true;
-    const ctx = await gatherContext(
-      this.app,
-      this.plugin.settings,
-      toggles,
-      userText,
-      (q, k) => this.plugin.semantic().semanticSearch(q, k, searchScope),
-      pinnedPaths,
-      pages,
-      searchScope,
-      ontology,
-      notes,
-    );
-    if (controller.signal.aborted || !await keepCurrent()) return true;
-    try {
-      if (!await this.plugin.conversations().setTurnContext(turn.conversationId, turn.turnId, ctx.sources)) return true;
-    } catch (error) {
-      const message = `Couldn't save this request's context, so it was not sent: ${errorMessage(error)}`;
-      await this.plugin.conversations().interruptTurn(turn.conversationId, turn.turnId, turnMessages, message);
-      unregister();
-      if (this.currentTurn?.turnId === turn.turnId) {
-        this.unregisterCurrentTurn = null;
-        this.currentTurn = null;
-        this.setSending(false);
-      }
-      new Notice(message);
-      return true;
-    }
-    if (controller.signal.aborted || !await keepCurrent()) return true;
-    turnMessages[turnMessages.length - 1]!.contextSources = [...ctx.sources];
-    // Resumed CLI sessions own their history; replaying it can duplicate writes.
-    const apiMessages = projectRequestMessages(this.resumeCliSessionId ? this.messages.slice(-1) : this.messages, historyMedia, blocks, ctx.text);
-    if (this.conversationId === turn.conversationId) this.transcript.annotateContext(ctx.sources);
-
-    // PDFs/images precede text after transport compatibility has been checked.
-    if (media.length > 0) {
-      for (let i = this.attachedMedia.length - 1; i >= 0; i--) if (media.includes(this.attachedMedia[i]!)) this.attachedMedia.splice(i, 1);
-      this.renderContextManager();
-    }
-
-    const { bubble, body } = this.transcript.createAssistantBubble();
-    const startedOnLocal = caps.local;
-    const wantThinking = agentActive || caps.cli
-      ? !!(this.controls.thinking && this.controls.showThinking)
-      : !startedOnLocal && !!(this.controls.thinking && this.controls.showThinking);
-    // ChatTurnService owns routing and persistence after the view closes.
-    const agentRoute = agentActive || caps.cli;
-    const coreRun = (handlers: AgentTurnHandlers, signal: AbortSignal): Promise<AgentTurnResult> => routeTurn(
-      { backend, agent: agentRoute, providerId: provider.id, hasMedia: media.length > 0 || historyHasMedia(history) },
-      {
-        primary: () => agentRoute
-          ? this.runners.agentTurn(apiMessages, handlers, signal, turn.conversationId)
-          : this.runners.streamTurn(startedOnLocal ? "local" : "claude", apiMessages, handlers, signal),
-        localFallback: () => router.localFallback(),
-        local: (fallback) => this.runners.streamTurn("local", apiMessages, handlers, signal, fallback),
-      },
-      handlers,
-    );
-
-    // Starting and subscribing must use the same service instance.
-    const turnService = this.plugin.turnService();
-    this.unregisterCurrentTurn?.();
-    this.unregisterCurrentTurn = null;
-    const handle = turnService.start(turn.conversationId, {
-      turnId: turn.turnId,
-      title: display ?? userText,
-      run: coreRun,
-      ...turnPersistence(this.plugin.conversations(), turn, turnMessages),
-      registerTurn: (stop) => this.plugin.conversations().registerTurn(turn.conversationId, turn.turnId, () => {
-        controller.abort();
-        stop();
-        if (this.currentTurn?.turnId === turn.turnId) {
-          this.currentTurn = null;
-          this.setSending(false);
-        }
-      }),
-    });
-    this.turnRenderUnsubscribe = this.transcript.startTurnRendering(turn.conversationId, bubble, body, wantThinking, turnService);
-    const outcome = await handle.result.catch(() => undefined);
-    // A capped turn keeps its receipt + handoff: show Continue, or chain the
-    // next turn when auto-continue is on — only while this view shows the
-    // conversation; a backgrounded turn waits for the user.
-    if (!outcome?.capped || this.conversationId !== turn.conversationId) return true;
-    const conversation = this.plugin.conversations().list().find((entry) => entry.id === turn.conversationId);
-    if (!conversation || conversation.activeTurn?.state !== "capped") return true;
-    this.transcript.renderInterruptedTurn(conversation);
-    if (shouldAutoContinue(this.plugin.settings.agentAutoContinue, conversation.activeTurn)) await this.resumeInterruptedTurn(conversation);
-    return true;
+  private run(userText: string, display?: string, maxTokens?: number, opts?: TurnRunOptions): Promise<boolean> {
+    return this.execution.run(userText, display, maxTokens, opts);
   }
 
   /** Push the chatFontSize setting onto the view as --cc-chat-font (drives .cc-body). */

@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { App, FakeElement, openSettingTab, Platform, Setting, type ButtonComponent, type SettingDefinitionItem } from "./fakes/obsidian";
+import { App, FakeElement, openSettingTab, Platform, Setting, type ButtonComponent, type SettingDefinitionItem, type TextComponent } from "./fakes/obsidian";
 import { ClaudeCompanionSettingTab } from "../src/settings";
 import { DEFAULT_SETTINGS } from "../src/types";
 import { settingsSections } from "../src/settingsItems/navigation";
-import { unavailableStore } from "../src/secrets/store";
+import { unavailableStore, type SecretStore } from "../src/secrets/store";
+import { mcpClientItems } from "../src/settingsItems/mcpClient";
+import { readMcpToken } from "../src/secrets/externalMcp";
+import type { McpServerConfig } from "../src/types";
 import type ClaudeCompanionPlugin from "../src/main";
 import { fakeSemantic } from "./fakes/semantic";
 import type { SemanticIndexProgress } from "../src/semantic/progress";
@@ -23,6 +26,7 @@ function stubPlugin(): ClaudeCompanionPlugin & { settings: Record<string, unknow
       claudeCli: { probe: () => null, hasCredentials: () => false, test: async () => ({ ok: false, detail: "" }), refresh: async () => ({ ok: false, detail: "" }) },
       codexCli: { probe: () => null, hasCredentials: () => false, test: async () => ({ ok: false, detail: "" }), refresh: async () => ({ ok: false, detail: "" }) },
       opencodeCli: { probe: () => null, hasCredentials: () => false, test: async () => ({ ok: false, detail: "" }), refresh: async () => ({ ok: false, detail: "" }) },
+      agyCli: { probe: () => null, hasCredentials: () => false, test: async () => ({ ok: false, detail: "" }), refresh: async () => ({ ok: false, detail: "" }) },
     }),
     secrets: () => unavailableStore(),
     secretsWriteFailures: () => [],
@@ -294,8 +298,8 @@ describe("rich settings details", () => {
     row.render!(setting, undefined);
     const detail = setting.settingEl.querySelector(".cc-setting-detail")!;
     expect(detail.parent).toBe(setting.settingEl);
-    expect(detail.querySelectorAll(".cc-snippet")).toHaveLength(2);
-    expect(detail.querySelectorAll(".cc-snippet-copy").map((button) => button.getAttribute("aria-label"))).toEqual(["Copy Claude Code", "Copy Claude Desktop"]);
+    expect(detail.querySelectorAll(".cc-snippet")).toHaveLength(4);
+    expect(detail.querySelectorAll(".cc-snippet-copy").map((button) => button.getAttribute("aria-label"))).toEqual(["Copy Claude Code", "Copy Claude Desktop", "Copy Antigravity", "Copy Codex"]);
     const code = detail.querySelectorAll("code").map((element) => element.textContent).join("\n");
     expect(code).not.toContain("test-secret-token-never-rendered");
     expect(code).toContain("127.0.0.1");
@@ -313,7 +317,7 @@ describe("rich settings details", () => {
     row.render!(setting, undefined);
     expect(setting.settingEl.querySelectorAll(".cc-setting-snippets")).toHaveLength(1);
     expect(setting.settingEl.querySelector(".cc-setting-snippets")).toBe(first);
-    expect(setting.settingEl.querySelectorAll(".cc-snippet")).toHaveLength(2);
+    expect(setting.settingEl.querySelectorAll(".cc-snippet")).toHaveLength(4);
     plugin.settings.mcpToken = "";
     row.render!(setting, undefined);
     expect(setting.settingEl.querySelectorAll(".cc-snippet")).toHaveLength(0);
@@ -580,5 +584,178 @@ describe("Claude Code backend settings", () => {
     const button = (setting.settingEl as unknown as FakeElement).querySelectorAll("button")[0];
     expect(button?.textContent).toBe("Set up");
     expect(button?.classList?.has("cc-settings-desktop-integrations") ?? false).toBe(false);
+  });
+});
+
+describe("external HTTP MCP SecretStorage bearer token", () => {
+  function memoryStore(setResult = true) {
+    const data = new Map<string, string>();
+    const store: SecretStore = {
+      available: () => true,
+      get: (id) => data.get(id) ?? null,
+      set: (id, value) => {
+        if (!setResult) return false;
+        data.set(id, value);
+        return true;
+      },
+    };
+    return { data, store };
+  }
+
+  function renderServer(server: McpServerConfig, store?: SecretStore) {
+    const settings = { ...structuredClone(DEFAULT_SETTINGS), mcpClientServers: [server] };
+    const saveSettings = vi.fn(async () => {});
+    const invalidate = vi.fn();
+    const update = vi.fn();
+    const plugin = {
+      settings,
+      saveSettings,
+      externalMcp: () => ({ invalidate, errorFor: () => undefined, test: async () => ({ ok: true, message: "ok" }) }) as never,
+      ...(store ? { secrets: () => store } : {}),
+    };
+    const textByName = new Map<string, TextComponent>();
+    const origAddText = Setting.prototype.addText;
+    const addTextSpy = vi.spyOn(Setting.prototype, "addText").mockImplementation(function (this: Setting, cb) {
+      const result = origAddText.call(this, cb);
+      const comp = this.components.at(-1) as TextComponent | undefined;
+      if (comp) textByName.set(this.nameEl.textContent, comp);
+      return result;
+    });
+    const setting = new Setting(new FakeElement() as unknown as HTMLElement);
+    try {
+      const items = mcpClientItems({ plugin, update });
+      items[0]!.render!(setting, undefined as never);
+    } finally {
+      addTextSpy.mockRestore();
+    }
+    return { settings, saveSettings, update, setting, textByName, invalidate };
+  }
+
+  const docs = (): McpServerConfig => ({ name: "Docs", enabled: true, transport: "http", url: "https://example.test/mcp", command: "", args: "" });
+
+  it("never reads, replaces or removes unrelated keychain entries supplied by synced settings", () => {
+    const { data, store } = memoryStore();
+    const get = vi.spyOn(store, "get");
+    const id = "claude-companion-api-key";
+    data.set(id, "unrelated");
+    const server = { ...docs(), authSecretId: id };
+    const page = renderServer(server, store);
+    page.textByName.get("Bearer token")!.simulateInput("replacement");
+    expect(server.authSecretId).not.toBe(id);
+    server.authSecretId = id;
+    page.textByName.get("Bearer token")!.simulateInput("");
+    server.authSecretId = id;
+    page.setting.settingEl.querySelectorAll("button").find((b) => b.textContent === "Remove")!.dispatchEvent({ type: "click" });
+    expect(get).not.toHaveBeenCalledWith(id);
+    expect(data.get(id)).toBe("unrelated");
+  });
+
+  it("keeps separate credentials when a renamed server's display name is reused", () => {
+    const { data, store } = memoryStore();
+    const archive = docs();
+    const page = renderServer(archive, store);
+    page.textByName.get("Bearer token")!.simulateInput("original");
+    const id = archive.authSecretId!;
+    const stored = data.get(id);
+    page.textByName.get("Name")!.simulateInput("Archive");
+    const other = docs();
+    const second = renderServer(other, store);
+    second.textByName.get("Bearer token")!.simulateInput("second");
+    expect(other.authSecretId).not.toBe(id);
+    second.textByName.get("Bearer token")!.simulateInput("");
+    expect(archive.authSecretId).toBe(id);
+    expect(data.get(id)).toBe(stored);
+  });
+
+  it("invalidates the session on rotation and drops the credential on a URL edit", () => {
+    const { data, store } = memoryStore();
+    const server = docs();
+    const page = renderServer(server, store);
+    const token = page.textByName.get("Bearer token")!;
+    token.simulateInput("first");
+    const id = server.authSecretId!;
+    page.invalidate.mockClear();
+    token.simulateInput("rotated");
+    expect(page.invalidate).toHaveBeenCalledWith("Docs");
+    expect(server.authSecretId).toBe(id);
+    page.textByName.get("Server URL")!.simulateInput("https://example.test/other");
+    expect(server.authSecretId).toBeUndefined();
+    expect(data.get(id)).toBe("");
+    expect(token.inputEl.value).toBe("");
+  });
+
+  it("does not adopt or erase a keychain entry after a synced endpoint change", () => {
+    const { store } = memoryStore();
+    const original = docs();
+    renderServer(original, store).textByName.get("Bearer token")!.simulateInput("original");
+    const edited = { ...original, url: "https://other.test/mcp" };
+    expect(readMcpToken(store, edited)).toBeUndefined();
+    const page = renderServer(edited, store);
+    const field = page.textByName.get("Bearer token")!;
+    expect(field.inputEl.getAttribute("placeholder")).not.toContain("Saved");
+    field.simulateInput("replacement");
+    expect(edited.authSecretId).not.toBe(original.authSecretId);
+    expect(readMcpToken(store, original)).toBe("original");
+    expect(readMcpToken(store, edited)).toBe("replacement");
+  });
+
+  it("withholds the bearer token input when secrets are unavailable, omitted, or transport is stdio", () => {
+    const httpServer: McpServerConfig = { name: "Docs", enabled: true, transport: "http", url: "https://example.test/mcp", command: "", args: "" };
+    const stdioServer: McpServerConfig = { name: "FS", enabled: true, transport: "stdio", url: "", command: "npx", args: "" };
+
+    expect(renderServer(httpServer).setting.settingEl.querySelectorAll(".setting-item-name").map((e) => e.textContent)).not.toContain("Bearer token");
+    expect(renderServer(httpServer, unavailableStore()).setting.settingEl.querySelectorAll(".setting-item-name").map((e) => e.textContent)).not.toContain("Bearer token");
+    expect(renderServer(stdioServer, memoryStore().store).setting.settingEl.querySelectorAll(".setting-item-name").map((e) => e.textContent)).not.toContain("Bearer token");
+  });
+
+  it("stores, masks, avoids setting authSecretId on failed writes, clears, and cleans up on remove", async () => {
+    const { data, store } = memoryStore(true);
+    const server: McpServerConfig = { name: "Docs", enabled: true, transport: "http", url: "https://example.test/mcp", command: "", args: "" };
+
+    const first = renderServer(server, store);
+    const tokenText = first.textByName.get("Bearer token")!;
+    expect(tokenText.inputEl.type).toBe("password");
+    expect(tokenText.inputEl.value).toBe("");
+    expect(tokenText.inputEl.getAttribute("placeholder")).toBe("Stored in OS keychain (optional)");
+
+    tokenText.simulateInput("  super-secret-token  ");
+    await vi.waitFor(() => expect(first.saveSettings).toHaveBeenCalled());
+
+    const id = server.authSecretId!;
+    expect(id).toMatch(/^claude-companion-ext-mcp-[a-z0-9-]+$/);
+    expect(readMcpToken(store, server)).toBe("super-secret-token");
+    expect(JSON.stringify(server)).not.toContain("super-secret-token");
+
+    // Re-render never displays the plaintext token and indicates saved state.
+    const second = renderServer(server, store);
+    const savedText = second.textByName.get("Bearer token")!;
+    expect(savedText.inputEl.value).toBe("");
+    expect(savedText.inputEl.getAttribute("placeholder")).toContain("Saved");
+
+    // Clearing overwrites secret with "" and deletes authSecretId.
+    savedText.simulateInput("   ");
+    await vi.waitFor(() => expect(second.saveSettings).toHaveBeenCalled());
+    expect(data.get(id)).toBe("");
+    expect("authSecretId" in server).toBe(false);
+
+    // Failed SecretStore write leaves authSecretId unset and never leaks plaintext.
+    const failing = memoryStore(false);
+    const failServer: McpServerConfig = { name: "Fail", enabled: true, transport: "http", url: "https://fail.test/mcp", command: "", args: "" };
+    const third = renderServer(failServer, failing.store);
+    const failText = third.textByName.get("Bearer token")!;
+    failText.simulateInput("do-not-persist");
+    await vi.waitFor(() => expect(third.saveSettings).toHaveBeenCalled());
+    expect("authSecretId" in failServer).toBe(false);
+    expect(JSON.stringify(failServer)).not.toContain("do-not-persist");
+
+    // Remove button clears existing secret from SecretStorage.
+    savedText.simulateInput("remove-me-token");
+    const removeId = server.authSecretId!;
+    const fourth = renderServer(server, store);
+    const removeBtn = fourth.setting.settingEl.querySelectorAll("button").find((b) => b.textContent === "Remove")!;
+    removeBtn.dispatchEvent({ type: "click" });
+    await vi.waitFor(() => expect(fourth.saveSettings).toHaveBeenCalled());
+    expect(data.get(removeId)).toBe("");
+    expect(fourth.settings.mcpClientServers).toHaveLength(0);
   });
 });

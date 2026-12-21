@@ -1,6 +1,6 @@
 import { App, TFile, normalizePath } from "obsidian";
-import type { FieldValue, RawCapture, SourceRecord, SourceType, SourceTypeSchema } from "./types";
-import { detectType, parseClipUrl, sourceUrlFromProperties } from "./detect";
+import type { FieldType, FieldValue, RawCapture, SourceRecord, SourceType, SourceTypeSchema } from "./types";
+import { clipNeedsPage, detectType, parseClipUrl } from "./detect";
 import { getSchema, type SchemaOverrides } from "./registry";
 import { parseCsvMeta } from "./csvMeta";
 import { extractFields, type ExtractCompletionOpts } from "./extract";
@@ -9,9 +9,8 @@ import { sourceFrontmatter, buildSidecarNote } from "./sourceNote";
 import { applySourceFrontmatter, mergeSourceMarkdown, sourceProperties } from "./frontmatterMerge";
 import { sanitizeFileName } from "../artifacts/parse";
 import { validateEnrichment, validateMergedSourceProvenance } from "./enrichmentQuality";
-import { stripFrontmatter } from "../markdown/frontmatter";
 import { prepareSourceMarkdown } from "./sourceMarkdown";
-import type { WebCapture } from "../research/webCapture";
+import type { WebCapture, WebCaptureResult } from "../research/webCapture";
 
 export interface EnrichDeps {
   app: App;
@@ -23,7 +22,7 @@ export interface EnrichDeps {
   now: () => string;
   /** Last-moment lifecycle gate: a completed model result may outlive the plugin. */
   assertActive?: () => void;
-  /** Reads the source page of a clip that arrived with an empty body. */
+  /** Reads the source page when the shared note contains no article text. */
   captureWeb?: WebCapture | undefined;
 }
 
@@ -31,7 +30,7 @@ export interface EnrichResult {
   file: TFile;
   type: SourceType;
   record: SourceRecord;
-  /** The clip arrived empty and was enriched from its source page, which fills its body. */
+  /** Missing post text was read from the source page and filled into the clip. */
   readFromPage: boolean;
 }
 
@@ -44,24 +43,21 @@ export class ClipPageError extends Error {
 }
 
 /**
- * Web Clipper saves some pages with no content (a Reddit post can arrive as a
- * blank note), so an empty clip is read from its source URL instead.
- * Undefined when the clip has a body or carries no URL. An unreadable page
- * leaves the note unchanged so enrichment can be retried.
+ * Read empty and URL-only shares from their source page before model work.
+ * A failed read leaves the share available for retry.
  */
-async function emptyClipBody(deps: EnrichDeps, capture: Extract<RawCapture, { kind: "markdown" }>): Promise<string | undefined> {
-  if (!deps.captureWeb || stripFrontmatter(capture.content).trim()) return undefined;
+async function readClipPage(deps: EnrichDeps, capture: Extract<RawCapture, { kind: "markdown" }>): Promise<WebCaptureResult | undefined> {
   const url = capture.url ?? parseClipUrl(capture.content);
-  if (!url) return undefined;
+  if (!deps.captureWeb || !url || !clipNeedsPage(prepareSourceMarkdown(capture.content).body, url)) return undefined;
   try {
-    const markdown = (await deps.captureWeb(url))?.markdown;
-    if (!markdown?.trim()) throw new Error("The page returned no readable content");
-    return markdown;
+    const page = await deps.captureWeb(url);
+    if (!page?.markdown.trim()) throw new Error("The page returned no readable content");
+    return page;
   } catch (e) {
     let host = url;
     try { host = new URL(url).hostname; } catch { /* keep the raw URL */ }
     const reason = e instanceof Error ? e.message : String(e);
-    throw new ClipPageError(`This clip arrived empty and its page at ${host} could not be read (${reason}). Retry from the Source Inbox, or paste the page's text into the note.`);
+    throw new ClipPageError(`This clip has no article text and its page at ${host} could not be read (${reason}). Retry from the Source Inbox, or paste the page's text into the note.`);
   }
 }
 
@@ -79,6 +75,33 @@ function sanitizeFields(fields: Record<string, FieldValue>): Record<string, Fiel
   return out;
 }
 
+/**
+ * Coerce compatible Web Clipper / Obsidian Properties representations
+ * (e.g. `author: ["[[Jane Doe]]"]`, `authors: "Jane Doe"`, YAML `Date` values)
+ * while leaving incompatible types and secret-bearing values untouched so
+ * validation still rejects them.
+ */
+function coerceExistingFieldValue(type: FieldType, value: unknown): unknown {
+  if (type === "string" && Array.isArray(value) && value.every((item) => item === null || item === undefined || typeof item === "string")) {
+    const parts = value.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean);
+    return parts.length > 0 ? parts.join(", ") : undefined;
+  }
+  if (type === "string[]") {
+    if (typeof value === "string") {
+      const parts = value.split(",").map((item) => item.trim()).filter(Boolean);
+      return parts.length > 0 ? parts : undefined;
+    }
+    if (Array.isArray(value) && value.every((item) => item === null || item === undefined || typeof item === "string")) {
+      const parts = value.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean);
+      return parts.length > 0 ? parts : undefined;
+    }
+  }
+  if (type === "date" && value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value.toISOString().slice(0, 10);
+  }
+  return value;
+}
+
 /** Rehydrate only source-owned values from the final atomic frontmatter merge. */
 function mergedSourceRecord(
   frontmatter: Readonly<Record<string, unknown>>,
@@ -88,7 +111,9 @@ function mergedSourceRecord(
 ): SourceRecord {
   const fields: Record<string, unknown> = {};
   for (const field of schema.fields) {
-    if (Object.prototype.hasOwnProperty.call(frontmatter, field.key)) fields[field.key] = frontmatter[field.key];
+    if (!Object.prototype.hasOwnProperty.call(frontmatter, field.key)) continue;
+    const coerced = coerceExistingFieldValue(field.type, frontmatter[field.key]);
+    if (coerced !== undefined) fields[field.key] = coerced;
   }
   return {
     type: frontmatter.type,
@@ -113,11 +138,12 @@ export function prefilledFields(schema: SourceTypeSchema, frontmatter: Record<st
   if (!frontmatter) return out;
   for (const field of schema.fields) {
     if (field.source !== "model") continue;
-    const v = frontmatter[field.key];
+    const raw = frontmatter[field.key];
+    if (raw === undefined || raw === null || raw === "") continue;
+    const v = coerceExistingFieldValue(field.type, raw);
     if (v === undefined || v === null || v === "") continue;
     if (field.type === "string[]") {
-      const arr = Array.isArray(v) ? v.map(String).filter(Boolean) : typeof v === "string" ? v.split(",").map((s) => s.trim()).filter(Boolean) : [];
-      if (arr.length > 0) out[field.key] = arr;
+      if (Array.isArray(v) && v.length > 0 && v.every((item): item is string => typeof item === "string")) out[field.key] = v;
     } else if (field.type === "number") {
       if (typeof v === "number" && Number.isFinite(v)) out[field.key] = v;
     } else if (typeof v === "string" && v.trim()) {
@@ -134,7 +160,8 @@ export async function enrichCapture(deps: EnrichDeps, capture: RawCapture): Prom
   const schema = getSchema(type, deps.overrides);
 
   const derived: Record<string, FieldValue> = {};
-  const pageBody = capture.kind === "markdown" ? await emptyClipBody(deps, capture) : undefined;
+  const page = capture.kind === "markdown" ? await readClipPage(deps, capture) : undefined;
+  const pageBody = page?.markdown;
   let content = pageBody ? `${capture.content.trimEnd()}\n\n${pageBody}` : capture.content;
   if (capture.kind === "datafile" && capture.ext === "csv") {
     const meta = parseCsvMeta(capture.content);
@@ -147,8 +174,8 @@ export async function enrichCapture(deps: EnrichDeps, capture: RawCapture): Prom
 
   // Values the clipper already stamped (title/author/site/published/…) are
   // trusted as-is: the model is only asked for what the page couldn't say.
-  const prefilled =
-    capture.kind === "markdown" ? prefilledFields(schema, sourceProperties(capture.content)) : {};
+  const prefilled = capture.kind === "markdown" ? prefilledFields(schema, sourceProperties(capture.content)) : {};
+  if (!prefilled.title && page?.title) Object.assign(prefilled, prefilledFields(schema, { title: page.title }));
   const { fields } = await extractFields(schema, content, derived, { complete: deps.complete }, 2, prefilled);
   const safeFields = sanitizeFields(fields);
   const url = capture.kind === "markdown" ? capture.url ?? parseClipUrl(capture.content) : undefined;
@@ -174,9 +201,9 @@ export async function enrichCapture(deps: EnrichDeps, capture: RawCapture): Prom
       deps.app,
       file,
       sourceFrontmatter(record, deps.baseTags, deps.resolveTags),
-      (frontmatter) => {
+      (frontmatter, current) => {
         deps.assertActive?.();
-        if (pageBody !== undefined && sourceUrlFromProperties(frontmatter) !== (parseClipUrl(capture.content) ?? url)) {
+        if (pageBody !== undefined && parseClipUrl(current) !== parseClipUrl(capture.content)) {
           throw new ClipPageError("This clip's source URL changed while enrichment was running. No changes were saved. Retry from the Source Inbox.");
         }
         const context = { captureBasename: capture.basename };

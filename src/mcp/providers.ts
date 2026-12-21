@@ -64,11 +64,19 @@ export function vaultResourceProvider(app: App): ResourceProvider {
 
 const ONTOLOGY_URI = "obsidian://ontology";
 const MEMORY_URI = "obsidian://memory";
+const ACTIVE_URI = "obsidian://active";
 const RESEARCH_PREFIX = "obsidian://research/";
+
+export interface ActiveNoteSnapshot {
+  path: string;
+  selection?: string;
+  excerpt?: string;
+}
 
 export interface SubstrateResourceDeps {
   call(name: string, args: Record<string, unknown>): Promise<string>;
   memoryPath(): string;
+  activeNote?: () => Promise<ActiveNoteSnapshot | null> | ActiveNoteSnapshot | null;
 }
 
 export function substrateResourceProvider(app: App, deps: SubstrateResourceDeps): ResourceProvider {
@@ -86,11 +94,21 @@ export function substrateResourceProvider(app: App, deps: SubstrateResourceDeps)
     const file = app.vault.getAbstractFileByPath(deps.memoryPath());
     return file instanceof TFile ? file : null;
   };
+  const activeSnapshot = async (): Promise<ActiveNoteSnapshot | null> => {
+    if (!deps.activeNote) return null;
+    try {
+      return await deps.activeNote();
+    } catch (e) {
+      console.debug("Claude Companion: active note resource unavailable", e);
+      return null;
+    }
+  };
   return {
     async list() {
       const resources: McpResource[] = [];
       if (await ontology()) resources.push({ uri: ONTOLOGY_URI, name: "ontology", title: "Vault ontology", mimeType: "application/json" });
       if (memoryFile()) resources.push({ uri: MEMORY_URI, name: "memory", title: "What Claude Knows", mimeType: "text/markdown" });
+      if (await activeSnapshot()) resources.push({ uri: ACTIVE_URI, name: "active", title: "Active note", mimeType: "application/json" });
       return { resources };
     },
     templates: () => [{ uriTemplate: "obsidian://research/{project}", name: "research-project", description: "Research project snapshot by project note path", mimeType: "application/json" }],
@@ -102,6 +120,10 @@ export function substrateResourceProvider(app: App, deps: SubstrateResourceDeps)
       if (uri === MEMORY_URI) {
         const file = memoryFile();
         return file ? { uri, mimeType: "text/markdown", text: await app.vault.cachedRead(file) } : null;
+      }
+      if (uri === ACTIVE_URI) {
+        const snap = await activeSnapshot();
+        return snap ? { uri, mimeType: "application/json", text: JSON.stringify(snap) } : null;
       }
       if (!uri.startsWith(RESEARCH_PREFIX)) return null;
       try {

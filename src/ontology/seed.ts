@@ -27,6 +27,19 @@ function fromSourceSchema(sourceType: SourceType): TypeDef {
   };
 }
 
+const SOURCE_SEED_V1: TypeDef = {
+  name: "source", version: 1, extendsType: "entity",
+  properties: [
+    { key: "url", type: "string", required: false, description: "where this was captured from" },
+    { key: "captured_at", type: "string", required: false },
+    { key: "asset", type: "string", required: false, description: "vault path of the captured asset file" },
+    { key: "source_enriched", type: "boolean", required: false },
+    { key: "schema_version", type: "number", required: false },
+    { key: "enriched_by", type: "string", required: false },
+  ],
+  relations: [{ key: "about", targets: ["entity"], description: "what this source is about" }],
+};
+
 export const SEED_TYPES: TypeDef[] = [
   { name: "entity", version: 1, properties: [], relations: [{ key: "related", targets: ["entity"], description: "any related typed note" }] },
   {
@@ -59,16 +72,12 @@ export const SEED_TYPES: TypeDef[] = [
     ],
   },
   {
-    name: "source", version: 1, extendsType: "entity",
+    ...SOURCE_SEED_V1,
+    version: 2,
     properties: [
-      { key: "url", type: "string", required: false, description: "where this was captured from" },
-      { key: "captured_at", type: "string", required: false },
-      { key: "asset", type: "string", required: false, description: "vault path of the captured asset file" },
-      { key: "source_enriched", type: "boolean", required: false },
-      { key: "schema_version", type: "number", required: false },
-      { key: "enriched_by", type: "string", required: false },
+      ...SOURCE_SEED_V1.properties,
+      { key: "curation_status", type: "string", required: false },
     ],
-    relations: [{ key: "about", targets: ["entity"], description: "what this source is about" }],
   },
   fromSourceSchema("article"),
   fromSourceSchema("video"),
@@ -215,8 +224,9 @@ export const SEED_TYPES: TypeDef[] = [
   },
 ];
 
-/** Version 1 of the research types, whose keys did not match what renderResearchRecord writes. */
+/** Earlier seeds whose properties differ from the frontmatter Companion writes. */
 const SUPERSEDED_SEED_TYPES: TypeDef[] = [
+  SOURCE_SEED_V1,
   {
     name: "research-source", version: 1, extendsType: "entity",
     properties: [

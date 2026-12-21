@@ -645,6 +645,21 @@ describe("source enrichment wiring", () => {
     expect(getNoticeMessages().at(-1)).toMatch(/organizing stopped.*not approved/i);
   });
 
+  it("stops mobile organization after extraction exhausts repairs on the first clip", async () => {
+    Platform.isMobile = true;
+    Platform.isDesktop = false;
+    const { app, file, plugin, router } = mobilePlugin({ ollamaHost: "http://192.0.2.5:11434" });
+    const second = app.vault.seed("Clippings/second.md", "Another clip.");
+    const complete = vi.spyOn(router.ollama, "complete").mockResolvedValue("not JSON");
+
+    await plugin.organizeClippings();
+
+    expect(complete).toHaveBeenCalledTimes(3);
+    expect(file.path).toBe("Clippings/private.md");
+    expect(second.path).toBe("Clippings/second.md");
+    expect(getNoticeMessages().at(-1)).toMatch(/^Organizing stopped — extraction failed/);
+  });
+
   it("aborts triage on denied enrichment before excerpts reach the chat provider or a board is written", async () => {
     Platform.isMobile = true;
     Platform.isDesktop = false;

@@ -26,19 +26,26 @@ export function buildCodexArgv(input: CliArgvInput): string[] {
   ];
   if (input.model) argv.push("-m", input.model);
   if (input.resumeSessionId) argv.push("resume", input.resumeSessionId);
-  if (input.message !== undefined) argv.push(codexPrompt(input));
+  if (input.message !== undefined) argv.push("-");
   return argv;
 }
 
 export function buildCodexCompletionArgv(input: CliCompletionArgvInput): string[] {
-  const message = input.message ?? "";
-  const prompt = input.systemPromptText ? `${input.systemPromptText}\n\n${message}` : message;
-  return ["exec", "--json", "-C", input.cwd, "--sandbox", "read-only", "--ignore-user-config", ...(input.model ? ["-m", input.model] : []), prompt];
+  return ["exec", "--json", "-C", input.cwd, "--sandbox", "read-only", "--ignore-user-config", ...(input.model ? ["-m", input.model] : []), "-"];
 }
 
 /** The message, with the system prompt prepended when this is the first turn (codex has no system-prompt-file flag). */
 function codexPrompt(input: CliArgvInput): string {
   return input.systemPromptText ? `${input.systemPromptText}\n\n${input.message ?? ""}` : input.message ?? "";
+}
+
+export function codexStdinPrompt(input: CliArgvInput): string | null {
+  return input.message !== undefined ? codexPrompt(input) : null;
+}
+
+export function codexCompletionStdinPrompt(input: CliCompletionArgvInput): string {
+  const message = input.message ?? "";
+  return input.systemPromptText ? `${input.systemPromptText}\n\n${message}` : message;
 }
 
 export function codexEnv(input: CliArgvInput): Record<string, string> {
@@ -111,6 +118,8 @@ export const codexBackend: CliBackend = {
   },
   buildArgv: buildCodexArgv,
   buildCompletionArgv: buildCodexCompletionArgv,
+  stdinPrompt: codexStdinPrompt,
+  completionStdinPrompt: codexCompletionStdinPrompt,
   env: codexEnv,
   parseLine: parseCodexLine,
 };

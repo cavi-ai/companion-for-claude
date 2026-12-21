@@ -3,6 +3,7 @@
 // app origin's CORS rules. IO injected.
 
 import type { RequestUrlParam, RequestUrlResponse } from "obsidian";
+import { safePublicWebUrl } from "../discovery/safeUrl";
 import type { WebCaptureIo } from "../research/webCapture";
 
 /** A fetch that sends through `request`; an aborted signal rejects even while the request is in flight. */
@@ -17,9 +18,21 @@ export function requestUrlFetch(request: (param: RequestUrlParam) => Promise<Req
     });
     const body = typeof init?.body === "string" ? init.body : undefined;
     const sent = request({ url, method: init?.method ?? "GET", headers, ...(body !== undefined ? { body } : {}), throw: false });
-    const response = await (signal
-      ? Promise.race([sent, new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError")), { once: true }))])
-      : sent);
+    let response: RequestUrlResponse;
+    if (signal) {
+      let onAbort!: () => void;
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(new DOMException("The operation was aborted.", "AbortError"));
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        response = await Promise.race([sent, aborted]);
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
+    } else {
+      response = await sent;
+    }
     const empty = response.status === 204 || response.status === 304;
     return new Response(empty ? null : response.arrayBuffer, { status: response.status, headers: response.headers });
   };
@@ -30,14 +43,22 @@ export function requestUrlCaptureIo(
   request: (param: RequestUrlParam) => Promise<RequestUrlResponse>,
   toMarkdown: (html: string) => string,
 ): Required<WebCaptureIo> {
+  const baseFetch = requestUrlFetch(request);
   return {
     fetchHtml: async (url) => {
-      const response = await request({ url, method: "GET", throw: false });
+      const safe = safePublicWebUrl(url);
+      if (!safe) throw new Error(`Refused non-public web URL: ${url}`);
+      const response = await request({ url: safe, method: "GET", throw: false });
       if (response.status >= 400) throw new Error(`Fetch failed with status ${response.status}`);
       return response.text;
     },
     parseHtml: (html) => new DOMParser().parseFromString(html, "text/html"),
     toMarkdown,
-    fetch: requestUrlFetch(request),
+    fetch: async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const safe = safePublicWebUrl(target);
+      if (!safe) throw new Error(`Refused non-public web URL: ${target}`);
+      return baseFetch(input, init);
+    },
   };
 }

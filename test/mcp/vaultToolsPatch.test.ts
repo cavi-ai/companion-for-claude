@@ -76,6 +76,25 @@ describe("note_patch", () => {
     expect((await frontmatter()).type).toBeUndefined();
   });
 
+  it("rejects modifying Tidy state keys (tidied, tidy_hash) via note_patch, update_frontmatter, and note_update", async () => {
+    const tidiedNote = "---\ntitle: Plan\ntidied:\n  - lint\ntidy_hash: fnv1a-12345678\n---\n\n# Plan\n";
+    app.vault.seed("Tidied.md", tidiedNote);
+    const readTidied = () => app.vault.cachedRead(app.vault.getAbstractFileByPath("Tidied.md") as never);
+
+    await expect(tools.call("note_patch", { path: "Tidied.md", target: { kind: "frontmatter", key: "tidied" }, op: "replace", content: "rename" })).rejects.toThrow(/managed by Companion/);
+    await expect(tools.call("note_patch", { path: "Tidied.md", target: { kind: "frontmatter", key: "tidied" }, op: "append", content: "rename" })).rejects.toThrow(/managed by Companion/);
+    await expect(tools.call("note_patch", { path: "Tidied.md", target: { kind: "frontmatter", key: "tidy_hash" }, op: "replace", content: "fnv1a-deadbeef" })).rejects.toThrow(/managed by Companion/);
+
+    await expect(tools.call("update_frontmatter", { path: "Tidied.md", fields: { tidied: ["rename", "lint"] } })).rejects.toThrow(/managed by Companion/);
+    await expect(tools.call("update_frontmatter", { path: "Tidied.md", fields: { tidied: "lint" } })).rejects.toThrow(/managed by Companion/);
+    await expect(tools.call("update_frontmatter", { path: "Tidied.md", fields: { tidy_hash: "fnv1a-deadbeef" } })).rejects.toThrow(/managed by Companion/);
+
+    await expect(tools.call("note_update", { path: "Tidied.md", content: "---\ntitle: Plan\ntidied:\n  - rename\ntidy_hash: fnv1a-12345678\n---\n\n# Plan\n" })).rejects.toThrow(/managed by Companion/);
+    await expect(tools.call("note_update", { path: "Tidied.md", content: "---\ntitle: Plan\ntidied:\n  - lint\ntidy_hash: fnv1a-deadbeef\n---\n\n# Plan\n" })).rejects.toThrow(/managed by Companion/);
+
+    expect(await readTidied()).toBe(tidiedNote);
+  });
+
   it("is gated by allowWrites", async () => {
     tools.setOptions({ allowWrites: false, defaultFolder: "Claude" });
     await expect(tools.call("note_patch", { path: "Plan.md", target: { kind: "document" }, op: "append", content: "x" })).rejects.toThrow(/Write tools are disabled/);

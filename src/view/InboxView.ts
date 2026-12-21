@@ -64,6 +64,8 @@ export class InboxView extends ItemView {
   private linkResult: BatchLinkApplyResult | null = null;
   /** Per-file feedback persists for failures so users can retry the exact item. */
   private enrichmentFeedback = new Map<string, InboxFeedback>();
+  /** Status spans for the current render so batch progress updates rows without rescanning the Inbox. */
+  private enrichmentStatusEls = new Map<string, HTMLElement>();
   /**
    * A large mobile note can take time to re-enter Obsidian's metadata cache
    * after its atomic rewrite. Keep successful paths typed in this view so a
@@ -165,6 +167,7 @@ export class InboxView extends ItemView {
     this.disposeChrome?.();
     this.disposeChrome = null;
     root.empty();
+    this.enrichmentStatusEls.clear();
     root.addClass("cc-inbox-view");
     this.disposeChrome = renderCompanionChrome(root, "inbox", "Source Inbox", this.plugin.shell().companionChrome());
     root.createDiv({ cls: "cc-eyebrow", text: "SOURCE INBOX" });
@@ -369,16 +372,31 @@ export class InboxView extends ItemView {
   private renderFileFeedback(row: HTMLElement, path: string): void {
     const batch = this.enrichmentBatch();
     const detail = batch?.details.filter(item => item.key === path).at(-1);
+    const known = this.enrichmentFeedback.get(path);
     const feedback = batch?.state === "running"
-      ? { state: "running" as const, message: batch.currentItem === path ? "Enriching…" : "Waiting…" }
-      : this.enrichmentFeedback.get(path) ?? (detail?.state === "error"
+      ? known?.state === "error"
+        ? known
+        : detail?.state === "error"
+          ? { state: "error" as const, message: `Couldn't enrich — ${detail.message}` }
+          : detail?.state === "success"
+            ? { state: "success" as const, message: detail.message }
+            : { state: "running" as const, message: batch.currentItem === path ? "Enriching…" : "Waiting…" }
+      : known ?? (detail?.state === "error"
         ? { state: "error" as const, message: `Couldn't enrich — ${detail.message}` }
         : { state: "idle" as const, message: "Ready" });
-    row.createSpan({
+    const el = row.createSpan({
       cls: `cc-inbox-enrichment-status cc-inbox-enrichment-${feedback.state}`,
       text: feedback.message,
       attr: { role: "status", "aria-live": "polite" },
     });
+    this.enrichmentStatusEls.set(path, el);
+  }
+
+  private updateFileFeedbackEl(path: string, feedback: InboxFeedback): void {
+    const el = this.enrichmentStatusEls.get(path);
+    if (!el) return;
+    el.className = `cc-inbox-enrichment-status cc-inbox-enrichment-${feedback.state}`;
+    el.textContent = feedback.message;
   }
 
   private setOperationFeedback(state: InboxFeedbackState, message: string): void {
@@ -538,13 +556,23 @@ export class InboxView extends ItemView {
     let notAttempted = 0;
     let providerFailure = false;
     try {
+      for (const item of items) this.enrichmentFeedback.delete(item.path);
       await this.renderSafely();
       for (const item of items) {
-        this.plugin.activity.update(activityId, { currentItem: item.path });
-        const outcome = await this.enrichOne(item, true);
+        let outcome: InboxEnrichOutcome;
+        try {
+          this.plugin.activity.update(activityId, { currentItem: item.path });
+          this.updateFileFeedbackEl(item.path, { state: "running", message: "Enriching…" });
+          outcome = await this.enrichOne(item, true);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          this.enrichmentFeedback.set(item.path, { state: "error", message: `Couldn't enrich — ${detail}` });
+          outcome = { status: "failed", error: error instanceof Error ? error : new Error(detail) };
+        }
         completed++;
         if (outcome.status === "enriched") {
           enriched++;
+          this.updateFileFeedbackEl(item.path, { state: "success", message: "Enriched" });
           this.plugin.activity.update(activityId, {
             completed,
             succeeded: enriched,
@@ -555,6 +583,9 @@ export class InboxView extends ItemView {
           failed++;
           if (outcome.status !== "failed" || !(outcome.error instanceof SourcePropertiesError)) providerFailure = true;
           const detail = safeActivityDetail(outcome.status === "failed" ? outcome.error.message : outcome.reason);
+          const errorFeedback: InboxFeedback = { state: "error", message: `Couldn't enrich — ${detail}` };
+          this.enrichmentFeedback.set(item.path, errorFeedback);
+          this.updateFileFeedbackEl(item.path, errorFeedback);
           this.plugin.activity.update(activityId, {
             completed,
             succeeded: enriched,

@@ -3,14 +3,23 @@
 import { parseWikilink } from "../ontology/relations";
 import { typeMatches } from "./typedContext";
 
+export type CurationStatus = "inbox" | "promoted" | "rejected";
+
 export interface SearchFilter {
   type?: string;
   project?: string;
   tag?: string;
+  curation_status?: CurationStatus;
 }
 
-const PROVENANCE_KEYS = ["type", "project", "review_state", "source_kind", "canonical_id", "url"] as const;
-const FILTER_KEYS = ["type", "project", "tag"] as const;
+const PROVENANCE_KEYS = ["type", "project", "curation_status", "review_state", "source_kind", "canonical_id", "url"] as const;
+const FILTER_KEYS = ["type", "project", "tag", "curation_status"] as const;
+const CURATION_STATUSES: ReadonlySet<string> = new Set(["inbox", "promoted", "rejected"]);
+
+function parseCurationStatus(v: unknown): CurationStatus | undefined {
+  const s = text(v)?.toLowerCase();
+  return s && CURATION_STATUSES.has(s) ? (s as CurationStatus) : undefined;
+}
 
 function text(v: unknown): string | undefined {
   return typeof v === "string" && v.trim() ? v.trim() : undefined;
@@ -27,7 +36,13 @@ export function parseSearchFilter(args: Record<string, unknown>): SearchFilter |
   const type = text(args.type);
   const project = text(args.project);
   const tag = text(args.tag)?.replace(/^#/, "");
-  const filter: SearchFilter = { ...(type ? { type } : {}), ...(project ? { project } : {}), ...(tag ? { tag } : {}) };
+  const curation_status = parseCurationStatus(args.curation_status);
+  const filter: SearchFilter = {
+    ...(type ? { type } : {}),
+    ...(project ? { project } : {}),
+    ...(tag ? { tag } : {}),
+    ...(curation_status ? { curation_status } : {}),
+  };
   return Object.keys(filter).length > 0 ? filter : null;
 }
 
@@ -65,6 +80,7 @@ export function matchesSearchFilter(
   if (wanted !== undefined && !strings(frontmatter?.type).some((t) => typeMatches(t, wanted, lineageOf))) return false;
   if (filter.project !== undefined && !projectMatches(frontmatter?.project, filter.project)) return false;
   if (filter.tag !== undefined && !tagMatches(tags, filter.tag)) return false;
+  if (filter.curation_status !== undefined && !strings(frontmatter?.curation_status).some((s) => s.toLowerCase() === filter.curation_status)) return false;
   return true;
 }
 

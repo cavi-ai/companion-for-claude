@@ -34,6 +34,8 @@ export interface CliArgvInput {
   model: string;
   systemPromptFile: string;
   mcpConfigJson: string;
+  /** Path to a 0600 temp file holding the MCP config JSON so bearer tokens stay off argv. */
+  mcpConfigFile?: string;
   /** Exact bridge tool names; auto-approved. Writes stay off this list so they route to the permission tool. */
   allowedTools: string[];
   maxTurns: number;
@@ -49,6 +51,10 @@ export function buildClaudeArgv(i: CliArgvInput): string[] {
   if (ids.length !== 1) throw new Error("Exactly one sessionId or resumeSessionId is required");
   if (!UUID.test(ids[0]!)) throw new Error("session id must be a UUID");
   if (!Number.isInteger(i.maxTurns) || i.maxTurns < 1) throw new Error("maxTurns must be a positive integer");
+  const mcpConfig = i.mcpConfigFile ?? i.mcpConfigJson;
+  if (!i.mcpConfigFile && mcpConfig.includes("Bearer ")) {
+    throw new Error("Refusing to pass MCP config with Bearer token on argv; use mcpConfigFile");
+  }
   return [
     "-p",
     "--output-format", "stream-json",
@@ -62,7 +68,7 @@ export function buildClaudeArgv(i: CliArgvInput): string[] {
     "--max-turns", String(i.maxTurns),
     "--model", i.model,
     "--append-system-prompt-file", i.systemPromptFile,
-    "--mcp-config", i.mcpConfigJson,
+    "--mcp-config", mcpConfig,
     "--permission-prompt-tool", cliToolName(CLI_PERMISSION_TOOL),
     ...(i.resumeSessionId ? ["--resume", i.resumeSessionId] : ["--session-id", i.sessionId!]),
     ...(i.allowedTools.length > 0 ? ["--allowedTools", i.allowedTools.join(",")] : []),

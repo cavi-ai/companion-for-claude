@@ -231,6 +231,26 @@ describe("MCP bridge — vault tools over the wire", () => {
     expect(json.map((r) => r.id).sort()).toEqual([10, 11]);
   });
 
+  it("returns 202 with empty body for an all-notification batch", async () => {
+    const res = await rpc([
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } },
+    ]);
+    expect(res.status).toBe(202);
+    expect(await res.text()).toBe("");
+  });
+
+  it("returns 200 with only request responses for a mixed batch", async () => {
+    const res = await rpc([
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 12, method: "ping" },
+    ]);
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as Array<{ id: number }>;
+    expect(json).toHaveLength(1);
+    expect(json[0]!.id).toBe(12);
+  });
+
   it("executes both hidden research compatibility aliases without advertising them", async () => {
     const project = JSON.parse((await call("research_project_create", {
       title: "Compatibility",
@@ -439,5 +459,134 @@ describe("MCP bridge — browser origins", () => {
     const res = await fetch(base, { method: "OPTIONS", headers: { origin: "https://example.com" } });
     expect(res.status).toBe(403);
     expect(res.headers.get("access-control-allow-origin")).toBeNull();
+  });
+});
+
+describe("MCP bridge — session bounds & body size limits", () => {
+  async function startIsolatedServer(): Promise<{ srv: McpHttpServer; url: string }> {
+    const app2 = new App();
+    const tools = new VaultTools(app2 as never, { allowWrites: false, defaultFolder: "Claude" });
+    const srv = new McpHttpServer(
+      { port: 0, token: TOKEN, serverInfo: { name: "obsidian-vault", version: "0.4.0" } },
+      tools,
+    );
+    await srv.start();
+    const addr = srv.address();
+    if (!addr) throw new Error("isolated server did not bind");
+    return { srv, url: `http://127.0.0.1:${addr.port}/mcp` };
+  }
+
+  async function initSession(url: string): Promise<string> {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: MCP_PROTOCOL_VERSION } }),
+    });
+    expect(res.status).toBe(200);
+    const sid = res.headers.get("mcp-session-id");
+    expect(sid).toBeTruthy();
+    return sid!;
+  }
+
+  async function pingSession(url: string, sid: string): Promise<Response> {
+    return fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}`, "mcp-session-id": sid },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+    });
+  }
+
+  it("caps live sessions at 256 and evicts the oldest session on insert", async () => {
+    const { srv, url } = await startIsolatedServer();
+    try {
+      const sids: string[] = [];
+      for (let i = 0; i < 256; i++) {
+        sids.push(await initSession(url));
+      }
+      const newest = await initSession(url);
+
+      expect((await pingSession(url, sids[0]!)).status).toBe(404);
+      expect((await pingSession(url, sids[1]!)).status).toBe(200);
+      expect((await pingSession(url, newest)).status).toBe(200);
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  it("refreshes session recency on active use so oldest unused session is evicted", async () => {
+    const { srv, url } = await startIsolatedServer();
+    try {
+      const sids: string[] = [];
+      for (let i = 0; i < 256; i++) {
+        sids.push(await initSession(url));
+      }
+      // Touch the oldest session so sids[1] becomes the least-recently-used.
+      expect((await pingSession(url, sids[0]!)).status).toBe(200);
+
+      const newest = await initSession(url);
+      expect((await pingSession(url, sids[0]!)).status).toBe(200);
+      expect((await pingSession(url, sids[1]!)).status).toBe(404);
+      expect((await pingSession(url, newest)).status).toBe(200);
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  it("returns HTTP 413 for request bodies exceeding 5 MB and keeps serving afterwards", async () => {
+    const { srv, url } = await startIsolatedServer();
+    try {
+      const oversized = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "ping",
+        params: { pad: "x".repeat(5 * 1024 * 1024 + 1024) },
+      });
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
+        body: oversized,
+      });
+      expect(res.status).toBe(413);
+
+      const ok = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+      });
+      expect(ok.status).toBe(200);
+      expect(srv.stats().activeRequests).toBe(0);
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  it("returns HTTP 413 for chunked streaming bodies exceeding 5 MB without Content-Length", async () => {
+    const { srv, url } = await startIsolatedServer();
+    try {
+      const chunk = new Uint8Array(1024 * 1024);
+      chunk.fill(0x61);
+      let sent = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= 6) {
+            controller.close();
+            return;
+          }
+          sent++;
+          controller.enqueue(chunk);
+        },
+      });
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
+        body: stream,
+        // @ts-expect-error Node/undici streaming request body requires duplex
+        duplex: "half",
+      });
+      expect(res.status).toBe(413);
+      expect(srv.stats().activeRequests).toBe(0);
+    } finally {
+      await srv.stop();
+    }
   });
 });

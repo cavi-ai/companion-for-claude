@@ -2,6 +2,7 @@ import { App, Modal } from "obsidian";
 import { CLI_HOSTS, CLI_HOST_CONFIG_FILES, CLI_HOST_LABELS, type CliHost } from "../integrations/cliHosts";
 import type { DesktopIntegrationViewState } from "../integrations/desktopCoordinator";
 import { OBSIDIAN_CLI_UNREACHABLE, obsidianCliInstallHint, type DesktopPlatform, type ProbeResult } from "../integrations/desktop";
+import type { GlobalSkillHostId } from "../integrations/skillTemplate";
 
 export interface DesktopIntegrationsController {
   snapshot(): DesktopIntegrationViewState;
@@ -10,6 +11,7 @@ export interface DesktopIntegrationsController {
   setupClaudeCode(confirm: () => Promise<boolean>): Promise<void>;
   connectClaudeDesktop(confirm: () => Promise<boolean>): Promise<void>;
   connectCliHost(host: CliHost, confirm: () => Promise<boolean>): Promise<void>;
+  installVaultSkill?(hostIds?: readonly GlobalSkillHostId[]): Promise<void>;
   openTerminal(): Promise<void>;
   dispose(): void;
 }
@@ -166,6 +168,30 @@ export class DesktopIntegrationsModal extends Modal {
       }
     }
 
+    if (this.deps.controller.installVaultSkill) {
+      const skill = root.createEl("section", { cls: "cc-desktop-integration-card" });
+      skill.createEl("h3", { text: "Cross-project vault skill" });
+      skill.createEl("p", {
+        text: "Installs the companion-vault CLI and a compact global SKILL.md across agent harnesses for on-demand recall with zero idle MCP schema cost.",
+      });
+      skill.createEl("p", {
+        cls: "cc-desktop-integration-disclosure",
+        text: "Writes only companion-vault.mjs and SKILL.md files. Never writes bearer tokens or modifies user MCP configs.",
+      });
+      const vaultSkill = state.vaultSkill;
+      if (vaultSkill) {
+        const installedCount = vaultSkill.hosts.filter((h) => h.installed).length;
+        skill.createDiv({
+          cls: `cc-desktop-integration-state ${vaultSkill.cliInstalled && installedCount > 0 ? "is-ready" : ""}`.trim(),
+          text: `CLI: ${vaultSkill.cliInstalled ? "installed" : "not installed"} · Skills: ${installedCount}/${vaultSkill.hosts.length} hosts`,
+        });
+      }
+      const installLabel = vaultSkill?.cliInstalled ? "Reinstall vault skill" : "Install vault skill";
+      this.action(skill, installLabel, state.status === "loading" && state.operation === "vault-skill", () => {
+        void this.deps.controller.installVaultSkill?.();
+      });
+    }
+
     if (state.message) {
       root.createDiv({
         cls: "cc-desktop-integration-status",
@@ -190,6 +216,10 @@ export class DesktopIntegrationsModal extends Modal {
       } else if (state.error.recovery === "retry-codex" || state.error.recovery === "retry-agy") {
         const host: CliHost = state.error.recovery === "retry-codex" ? "codex" : "agy";
         this.action(error, `Retry ${CLI_HOST_LABELS[host]}`, false, () => this.connectHost(host));
+      } else if (state.error.recovery === "retry-vault-skill") {
+        this.action(error, "Retry vault skill", false, () => {
+          void this.deps.controller.installVaultSkill?.();
+        });
       } else {
         this.action(error, "Retry Claude Desktop", false, () => {
           void this.deps.controller.connectClaudeDesktop(() => this.deps.confirm("claude-desktop", desktopDisclosure));

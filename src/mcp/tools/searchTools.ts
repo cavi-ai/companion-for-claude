@@ -7,7 +7,7 @@ import { tokenize } from "../../context/search";
 import { fuseKeywordAndSemantic, keywordVaultSearch } from "../../context/hybridSearch";
 import { describeFilter, hitMetadata, matchesSearchFilter, parseSearchFilter, type SearchFilter } from "../../context/searchFilter";
 import { loadedOntology } from "../../optimize/vaultGlue";
-import { assertVaultPath, num, optStr, read, resolveFile, str } from "./context";
+import { assertVaultPath, clampLimit, optStr, read, resolveFile, str } from "./context";
 
 export const SEMANTIC_OFF_MESSAGE = "Semantic search is off. Enable it in Companion settings → Semantic search.";
 
@@ -24,10 +24,31 @@ const SEARCH_OUTPUT = list("results", entry({ path: string, snippet: string, met
 const RELATED_OUTPUT = list("results", entry({ path: string, similarity: { type: "number" }, type: string }, ["path", "similarity"]), { path: string }, ["path"]);
 const RECENT_OUTPUT = list("notes", entry({ path: string, modified: { type: "string", format: "date-time" } }, ["path", "modified"]));
 const TAGS_OUTPUT = list("tags", entry({ tag: string, count: { type: "integer" } }, ["tag", "count"]));
-const TITLES_OUTPUT = list("notes", entry({ path: string, title: string }, ["path", "title"]));
+const TITLES_OUTPUT = list("notes", entry({ path: string, title: string }, ["path", "title"]), { nextCursor: string });
 const BACKLINKS_OUTPUT = { type: "object", properties: { path: string, backlinks: paths }, required: ["path", "backlinks"] };
 const OUTGOING_OUTPUT = { type: "object", properties: { path: string, links: paths }, required: ["path", "links"] };
-const FRONTMATTER_OUTPUT = { type: "object", properties: { field: string, value: string, notes: paths }, required: ["field", "notes"] };
+const FRONTMATTER_OUTPUT = { type: "object", properties: { field: string, value: string, notes: paths, nextCursor: string }, required: ["field", "notes"] };
+
+function parseCursor(cursor: string | undefined): number {
+  if (cursor === undefined) return 0;
+  if (!/^\d+$/.test(cursor.trim())) throw new Error(`Invalid cursor: "${cursor}". Expected a non-negative integer offset.`);
+  return Math.trunc(Number(cursor.trim()));
+}
+
+function folderPrefix(folder: string | undefined): string {
+  return folder === undefined ? "" : assertVaultPath(folder).replace(/\/+$/, "");
+}
+
+function inFolder(path: string, prefix: string): boolean {
+  return !prefix || path === prefix || path.startsWith(`${prefix}/`);
+}
+
+function paginate<T>(items: T[], limit: number, cursor: string | undefined): { page: T[]; nextCursor?: string } {
+  const offset = parseCursor(cursor);
+  const page = items.slice(offset, offset + limit);
+  const next = offset + page.length;
+  return next < items.length ? { page, nextCursor: String(next) } : { page };
+}
 
 export class SearchTools {
   constructor(
@@ -39,87 +60,98 @@ export class SearchTools {
     return [
       read({
         name: "vault_search",
-        description: "Search the Obsidian vault by meaning and keyword (semantic when enabled, otherwise keyword). Optional filters narrow by frontmatter type, research project, or tag. Returns matching notes with provenance fields and a snippet.",
+        description: "Search notes by keyword or meaning. Returns snippets and provenance.",
         inputSchema: {
           type: "object",
           properties: {
-            query: { type: "string", description: "Keywords to search for." },
-            limit: { type: "number", description: "Max results (default 8)." },
-            type: { type: "string", description: "Only notes whose frontmatter `type` equals this or a declared subtype of it (e.g. 'research-evidence'; 'source' also matches 'article')." },
-            project: { type: "string", description: "Only notes whose frontmatter `project` is this project note path (e.g. 'Research/Alpha/Project.md' or 'Alpha/Project')." },
-            tag: { type: "string", description: "Only notes with this tag or a nested child of it ('ml' matches #ml and #ml/vision)." },
+            query: { type: "string", description: "Search terms." },
+            limit: { type: "number", description: "Default 8, max 50." },
+            type: { type: "string", description: "Matches this type and its subtypes." },
+            project: { type: "string", description: "Vault-relative project note path." },
+            tag: { type: "string", description: "Matches the tag and its descendants." },
+            curation_status: { type: "string", enum: ["inbox", "promoted", "rejected"], description: "Excludes notes missing this field." },
           },
           required: ["query"],
         },
         outputSchema: SEARCH_OUTPUT,
-      }, async (args) => this.search(str(args.query), num(args.limit, 8), parseSearchFilter(args))),
+      }, async (args) => this.search(str(args.query), clampLimit(args.limit, 8, 50), parseSearchFilter(args))),
       read({
         name: "related_notes",
-        description: "List notes semantically similar to a note, from the local semantic index. Returns vault paths with a similarity score.",
+        description: "Find similar notes by vault-relative path using the local semantic index.",
         inputSchema: {
           type: "object",
           properties: {
-            path: { type: "string", description: "Vault-relative path of the note." },
-            limit: { type: "number", description: "Max results (default 8, max 25)." },
+            path: { type: "string", description: "Vault note path." },
+            limit: { type: "number", description: "Default 8, max 25." },
           },
           required: ["path"],
         },
         outputSchema: RELATED_OUTPUT,
-      }, async (args) => this.related(str(args.path), Math.min(Math.max(Math.trunc(num(args.limit, 8)), 1), 25))),
+      }, async (args) => this.related(str(args.path), clampLimit(args.limit, 8, 25))),
       read({
         name: "list_recent",
-        description: "List the most recently modified notes in the vault.",
+        description: "List Markdown notes, newest modification first.",
         inputSchema: {
           type: "object",
-          properties: { limit: { type: "number", description: "Max results (default 15)." } },
+          properties: { limit: { type: "number", description: "Default 15, max 100." } },
         },
         outputSchema: RECENT_OUTPUT,
-      }, async (args) => this.listRecent(num(args.limit, 15))),
+      }, async (args) => this.listRecent(clampLimit(args.limit, 15, 100))),
       read({
         name: "vault_tags",
-        description: "List existing tags in the vault with usage counts, to reuse consistent tags.",
+        description: "List tags in the vault and their usage counts.",
         inputSchema: { type: "object", properties: {} },
         outputSchema: TAGS_OUTPUT,
       }, async () => this.tags()),
       read({
         name: "list_titles",
-        description: "List every Markdown note in the vault as 'path — title', for link/MOC awareness.",
-        inputSchema: { type: "object", properties: {} },
-        outputSchema: TITLES_OUTPUT,
-      }, async () => this.listTitles()),
-      read({
-        name: "get_backlinks",
-        description: "List notes that link TO the given note (incoming wikilinks).",
+        description: "List Markdown note paths and titles by page.",
         inputSchema: {
           type: "object",
-          properties: { path: { type: "string", description: "Vault-relative path to the note." } },
+          properties: {
+            folder: { type: "string", description: "Vault-relative folder." },
+            limit: { type: "number", description: "Default 100, max 500." },
+            cursor: { type: "string", description: "Previous page's nextCursor." },
+          },
+        },
+        outputSchema: TITLES_OUTPUT,
+      }, async (args) => this.listTitles(optStr(args.folder), clampLimit(args.limit, 100, 500), optStr(args.cursor))),
+      read({
+        name: "get_backlinks",
+        description: "List incoming wikilinks for a vault-relative note path.",
+        inputSchema: {
+          type: "object",
+          properties: { path: { type: "string", description: "Vault note path." } },
           required: ["path"],
         },
         outputSchema: BACKLINKS_OUTPUT,
       }, async (args) => this.backlinks(str(args.path))),
       read({
         name: "get_outgoing_links",
-        description: "List notes the given note links to (outgoing wikilinks).",
+        description: "List outgoing wikilinks for a vault-relative note path.",
         inputSchema: {
           type: "object",
-          properties: { path: { type: "string", description: "Vault-relative path to the note." } },
+          properties: { path: { type: "string", description: "Vault note path." } },
           required: ["path"],
         },
         outputSchema: OUTGOING_OUTPUT,
       }, async (args) => this.outgoingLinks(str(args.path))),
       read({
         name: "frontmatter_query",
-        description: "List notes whose YAML frontmatter has a given field, optionally matching a value (scalar equality, or membership when the field is a list like tags).",
+        description: "List notes with a frontmatter key or value, by page.",
         inputSchema: {
           type: "object",
           properties: {
-            field: { type: "string", description: "Frontmatter key to match (e.g. 'type', 'status', 'tags')." },
-            value: { type: "string", description: "Optional value the field must equal (or contain, for list fields)." },
+            field: { type: "string", description: "YAML key." },
+            value: { type: "string", description: "Scalar value or list member." },
+            folder: { type: "string", description: "Vault-relative folder." },
+            limit: { type: "number", description: "Default 100, max 500." },
+            cursor: { type: "string", description: "Previous page's nextCursor." },
           },
           required: ["field"],
         },
         outputSchema: FRONTMATTER_OUTPUT,
-      }, async (args) => this.frontmatterQuery(str(args.field), optStr(args.value))),
+      }, async (args) => this.frontmatterQuery(str(args.field), optStr(args.value), optStr(args.folder), clampLimit(args.limit, 100, 500), optStr(args.cursor))),
     ];
   }
 
@@ -210,10 +242,18 @@ export class SearchTools {
     return { text: targets.map((t) => `- ${t}`).join("\n"), structured };
   }
 
-  private async listTitles(): Promise<ToolOutput> {
-    const notes = this.app.vault.getMarkdownFiles().sort((a, b) => a.path.localeCompare(b.path)).map((f) => ({ path: f.path, title: f.basename }));
-    if (notes.length === 0) return { text: "Vault has no notes.", structured: { notes } };
-    return { text: notes.map((n) => `- ${n.path} — ${n.title}`).join("\n"), structured: { notes } };
+  private async listTitles(folder: string | undefined, limit: number, cursor: string | undefined): Promise<ToolOutput> {
+    const prefix = folderPrefix(folder);
+    const all = this.app.vault
+      .getMarkdownFiles()
+      .filter((f) => inFolder(f.path, prefix))
+      .sort((a, b) => a.path.localeCompare(b.path))
+      .map((f) => ({ path: f.path, title: f.basename }));
+    if (all.length === 0) return { text: "Vault has no notes.", structured: { notes: [] } };
+    const { page: notes, nextCursor } = paginate(all, limit, cursor);
+    const body = notes.map((n) => `- ${n.path} — ${n.title}`).join("\n");
+    const footer = nextCursor ? `\n\n[more — pass cursor "${nextCursor}" for next page]` : "";
+    return { text: `${body}${footer}`, structured: { notes, ...(nextCursor ? { nextCursor } : {}) } };
   }
 
   private async tags(): Promise<ToolOutput> {
@@ -228,9 +268,17 @@ export class SearchTools {
     return { text: tags.map((t) => `- #${t.tag} (${t.count})`).join("\n"), structured: { tags } };
   }
 
-  private async frontmatterQuery(field: string, value: string | undefined): Promise<ToolOutput> {
+  private async frontmatterQuery(
+    field: string,
+    value: string | undefined,
+    folder: string | undefined,
+    limit: number,
+    cursor: string | undefined,
+  ): Promise<ToolOutput> {
+    const prefix = folderPrefix(folder);
     const hits: string[] = [];
     for (const file of this.app.vault.getMarkdownFiles()) {
+      if (!inFolder(file.path, prefix)) continue;
       const fm = this.app.metadataCache.getFileCache(file)?.frontmatter as Record<string, unknown> | undefined;
       if (!fm || !(field in fm)) continue;
       if (value === undefined) {
@@ -241,8 +289,18 @@ export class SearchTools {
       if (Array.isArray(v) ? v.map(String).includes(value) : String(v) === value) hits.push(file.path);
     }
     hits.sort();
-    const structured = { field, ...(value === undefined ? {} : { value }), notes: hits };
-    if (hits.length === 0) return { text: value === undefined ? `No notes have frontmatter field "${field}".` : `No notes where ${field} = "${value}".`, structured };
-    return { text: hits.map((p) => `- ${p}`).join("\n"), structured };
+    if (hits.length === 0) {
+      return {
+        text: value === undefined ? `No notes have frontmatter field "${field}".` : `No notes where ${field} = "${value}".`,
+        structured: { field, ...(value === undefined ? {} : { value }), notes: [] },
+      };
+    }
+    const { page: notes, nextCursor } = paginate(hits, limit, cursor);
+    const body = notes.map((p) => `- ${p}`).join("\n");
+    const footer = nextCursor ? `\n\n[more — pass cursor "${nextCursor}" for next page]` : "";
+    return {
+      text: `${body}${footer}`,
+      structured: { field, ...(value === undefined ? {} : { value }), notes, ...(nextCursor ? { nextCursor } : {}) },
+    };
   }
 }

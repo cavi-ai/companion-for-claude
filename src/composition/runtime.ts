@@ -1,6 +1,6 @@
 // Wires the runtime cluster: the build controller, the MCP bridge and the optimize feature.
 
-import { Platform, TFile, normalizePath } from "obsidian";
+import { MarkdownView, Platform, TFile, normalizePath } from "obsidian";
 import { CompanionNotice as Notice } from "../notice";
 import { BuildController, type BuildControllerDeps } from "../build/controller";
 import type ClaudeCompanionPlugin from "../main";
@@ -56,7 +56,7 @@ export function buildBuildController(host: BuildHost, wiring: BuildWiring): Buil
   });
 }
 
-export type McpBridgeHost = VaultToolsHost & Pick<ClaudeCompanionPlugin, "app" | "desktopIntegrations" | "manifest" | "memoryNotePath" | "promptTemplates" | "saveSettings" | "settings">;
+export type McpBridgeHost = VaultToolsHost & Pick<ClaudeCompanionPlugin, "app" | "desktopIntegrations" | "lastMarkdownFile" | "manifest" | "memoryNotePath" | "promptTemplates" | "saveSettings" | "settings">;
 
 export interface McpBridgeWiring {
   isLifecycleEnded: McpBridgeControllerDeps["isLifecycleEnded"];
@@ -80,7 +80,23 @@ export function buildMcpBridge(host: McpBridgeHost, wiring: McpBridgeWiring): Mc
           token,
           serverInfo: { name: "obsidian-vault", version: host.manifest.version },
           resources: composeResourceProviders(
-            substrateResourceProvider(host.app, { call: (n, a) => (tools as unknown as VaultTools).call(n, a), memoryPath: () => host.memoryNotePath() }),
+            substrateResourceProvider(host.app, {
+              call: (n, a) => (tools as unknown as VaultTools).call(n, a),
+              memoryPath: () => host.memoryNotePath(),
+              activeNote: async () => {
+                const view = host.app.workspace.getActiveViewOfType(MarkdownView);
+                const file = view?.file ?? host.lastMarkdownFile;
+                if (!file) return null;
+                const selection = view?.editor?.getSelection?.() || undefined;
+                const content = await host.app.vault.cachedRead(file);
+                const excerpt = content.slice(0, 2000).trim() || undefined;
+                return {
+                  path: file.path,
+                  ...(selection ? { selection } : {}),
+                  ...(excerpt ? { excerpt } : {}),
+                };
+              },
+            }),
             vaultResourceProvider(host.app),
           ),
           prompts: catalogPromptProvider(() => host.promptTemplates()),

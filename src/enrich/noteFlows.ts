@@ -11,7 +11,7 @@ import { applyPlan, diffToEdits, planEdits } from "../edit/diff";
 import { normalizeTags } from "../indexing/frontmatter";
 import { frontmatterSuggestSystem, parseFrontmatterSuggestion } from "../indexing/frontmatterSuggest";
 import { summarizeAndTag } from "../indexing/autoTagger";
-import type { BatchLinkApplyResult } from "../links/batch";
+import type { BatchLinkApplyResult, BatchLinkSelection } from "../links/batch";
 import { reviewInboxBatchLinks } from "../links/inboxBatchReview";
 import { mentionEdits } from "../links/suggest";
 import { findUnlinkedMentions, linkMention, withLinktext, type LinkCandidate } from "../links/unlinkedMentions";
@@ -51,7 +51,12 @@ export class NoteFlows {
   private disposed = false;
   private pending = new Map<string, AbortController>();
   private reviews = new Set<{ close(): void }>();
-  dispose(): void { this.disposed = true; for (const abort of this.pending.values()) abort.abort(); for (const modal of this.reviews) modal.close(); }
+  dispose(): void {
+    this.disposed = true;
+    for (const abort of this.pending.values()) abort.abort();
+    for (const modal of [...this.reviews]) modal.close();
+    this.reviews.clear();
+  }
   cancel(id: string): void { this.pending.get(id)?.abort(); }
   private assertActive(signal?: AbortSignal): void {
     if (this.disposed || signal?.aborted) throw new DOMException("Tidy stopped. The remaining changes were not applied.", "AbortError");
@@ -59,8 +64,27 @@ export class NoteFlows {
   private choose<T>(build: (resolve: (value: T | null) => void) => { open(): void; close(): void }): Promise<T | null> {
     if (this.disposed) return Promise.resolve(null);
     return new Promise((resolve) => {
-      const modal = build((value) => { this.reviews.delete(modal); resolve(value); });
-      this.reviews.add(modal); modal.open();
+      let settled = false;
+      const done = (value: T | null): void => {
+        if (settled) return;
+        settled = true;
+        this.reviews.delete(entry);
+        resolve(this.disposed ? null : value);
+      };
+      const modal = build(done);
+      const entry = {
+        close: () => {
+          modal.close();
+          done(null);
+        },
+      };
+      this.reviews.add(entry);
+      try {
+        modal.open();
+      } catch (e) {
+        this.reviews.delete(entry);
+        throw e;
+      }
     });
   }
   constructor(private deps: NoteFlowsDeps) {}
@@ -101,12 +125,14 @@ export class NoteFlows {
    * user can accept or reject before anything is written.
    */
   async reviewLinkSuggestions(target?: TFile): Promise<void> {
+    if (this.disposed) return;
     const file = target ?? this.app.workspace.getActiveFile();
     if (!(file instanceof TFile) || file.extension !== "md") {
       new Notice("Open a note first.");
       return;
     }
     const content = await this.app.vault.cachedRead(file);
+    if (this.disposed) return;
     const mentions = findUnlinkedMentions(content, this.linkCandidates(), file.path);
     if (mentions.length === 0) {
       new Notice("No unlinked mentions found.");
@@ -125,10 +151,10 @@ export class NoteFlows {
       new Notice(e instanceof Error ? e.message : String(e));
       return;
     }
-    const accepted = await new Promise<boolean[] | null>((resolve) => {
-      new DiffModal(this.app, { path: file.path, description: `Link ${plan.hunks.length} unlinked mention${plan.hunks.length === 1 ? "" : "s"}`, plan }, resolve).open();
-    });
-    if (!accepted) return;
+    const accepted = await this.choose<boolean[]>((resolve) =>
+      new DiffModal(this.app, { path: file.path, description: `Link ${plan.hunks.length} unlinked mention${plan.hunks.length === 1 ? "" : "s"}`, plan }, resolve),
+    );
+    if (!accepted || this.disposed) return;
     try {
       await this.app.vault.process(file, (current) => applyPlan(current, plan, accepted));
       new Notice(`Linked ${accepted.filter(Boolean).length} mention${accepted.filter(Boolean).length === 1 ? "" : "s"} in ${file.basename}.`);
@@ -139,18 +165,23 @@ export class NoteFlows {
 
   /** Review and apply link proposals for the supplied enriched Inbox notes. */
   async reviewInboxLinkSuggestions(files: TFile[]): Promise<BatchLinkApplyResult | null> {
+    if (this.disposed) return null;
     return reviewInboxBatchLinks(files, this.linkCandidates(), {
       read: (file) => this.app.vault.cachedRead(file),
       getFile: (path) => {
         const file = this.app.vault.getAbstractFileByPath(path);
         return file instanceof TFile ? file : null;
       },
-      process: async (file, transform) => { await this.app.vault.process(file, transform); },
-      select: (plans) => this.settings.enrichAutoApply
-        ? Promise.resolve(createBatchDiffState(plans).selected)
-        : new Promise((resolve) => {
-          new BatchDiffModal(this.app, plans, resolve).open();
-        }),
+      process: async (file, transform) => {
+        if (this.disposed) throw new DOMException("Inbox link application stopped.", "AbortError");
+        await this.app.vault.process(file, transform);
+      },
+      select: async (plans) => {
+        if (this.disposed) return null;
+        if (this.settings.enrichAutoApply) return createBatchDiffState(plans).selected;
+        const selected = await this.choose<BatchLinkSelection>((resolve) => new BatchDiffModal(this.app, plans, resolve));
+        return this.disposed ? null : selected;
+      },
     });
   }
 
@@ -213,6 +244,7 @@ export class NoteFlows {
 
   /** Batch variant for a folder: one step picker, then per-note runs; empty notes and notes already tidied are skipped unread by the model. */
   async enrichFolderFlow(folder: TFolder): Promise<void> {
+    if (this.disposed) return;
     const files: TFile[] = [];
     const walk = (f: TFolder): void => {
       for (const child of f.children) {
@@ -225,12 +257,16 @@ export class NoteFlows {
       new Notice(`No notes found in ${folder.path}/.`);
       return;
     }
-    const options = await new Promise<EnrichOptions | null>((resolve) => new EnrichOptionsModal(this.app, files.length, resolve, this.settings.tidyAutoApply).open());
-    if (!options) return;
+    const options = await this.choose<EnrichOptions>((resolve) =>
+      new EnrichOptionsModal(this.app, files.length, resolve, this.settings.tidyAutoApply),
+    );
+    if (!options || this.disposed) return;
     let skipped = 0;
     let empty = 0;
     for (const file of files) {
+      if (this.disposed) return;
       const content = await this.app.vault.cachedRead(file).catch(() => null);
+      if (this.disposed) return;
       if (content !== null && !stripFrontmatter(content).trim()) {
         empty++;
         continue;
@@ -241,6 +277,7 @@ export class NoteFlows {
       }
       await this.enrichNoteFlow(file, options);
     }
+    if (this.disposed) return;
     if (skipped > 0) new Notice(`Skipped ${skipped} note${skipped === 1 ? "" : "s"} already tidied.`);
     if (empty > 0) new Notice(`Skipped ${empty} empty note${empty === 1 ? "" : "s"}.`);
   }
@@ -424,10 +461,10 @@ export class NoteFlows {
       };
       notice.setMessage("Review suggested frontmatter");
 
-      const apply = await new Promise<boolean>((resolve) => {
-        new FrontmatterModal(this.app, file.basename, proposal, provider.label, resolve).open();
-      });
-      if (!apply) return;
+      const apply = await this.choose<boolean>((resolve) =>
+        new FrontmatterModal(this.app, file.basename, proposal, provider.label, resolve),
+      );
+      if (!apply || this.disposed) return;
       applying = true;
       this.ensureCurrentNote(file);
       await this.app.fileManager.processFrontMatter(file, (f) => {

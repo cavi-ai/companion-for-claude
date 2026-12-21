@@ -5,6 +5,7 @@ import { DeviceChatClient } from "../src/device/client";
 import { ProviderRouter } from "../src/providers/router";
 import { DEFAULT_SETTINGS } from "../src/types";
 import { needsCredentialSetup } from "../src/providers/setupState";
+import { buildPlugin } from "./fakes/plugin";
 
 const request = { model: "qwen3-0.6b", system: "Be helpful.", messages: [{ role: "user" as const, content: "Hi" }], maxTokens: 1000 };
 
@@ -53,5 +54,34 @@ describe("in-Obsidian GPU chat", () => {
     expect(await result).toBe("Hello");
     expect(onText).toHaveBeenCalledOnce();
     expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
+  it("cancels and clears an active DeviceChatClient on plugin unload", async () => {
+    const worker = { postMessage: vi.fn(), terminate: vi.fn(), onmessage: null, onerror: null };
+    const client = new DeviceChatClient(() => worker as unknown as Worker);
+    const plugin = buildPlugin({ _deviceChat: client });
+    const operation = client.generate(prepareDeviceRequest(request), { onText: vi.fn() });
+    const rejected = expect(operation).rejects.toMatchObject({ name: "AbortError" });
+    expect(client.busy()).toBe(true);
+
+    plugin.onunload();
+    await rejected;
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    expect((plugin as unknown as { _deviceChat?: DeviceChatClient })._deviceChat).toBeUndefined();
+  });
+
+  it("hydrates the external MCP server snapshot during loadSettings", async () => {
+    const configured = [{ name: "docs", enabled: true, transport: "http" as const, url: "https://one.test/mcp", command: "", args: "" }];
+    const close = vi.fn().mockResolvedValue(undefined);
+    const plugin = buildPlugin({
+      loadData: async () => ({ settings: { mcpClientServers: configured } }),
+      _externalMcp: { close },
+      syncMcpServer: async () => undefined,
+      refreshViews: () => undefined,
+    });
+    await plugin.loadSettings();
+    plugin.settings.maxTokens = 1234;
+    await plugin.saveSettings();
+    expect(close).not.toHaveBeenCalled();
   });
 });

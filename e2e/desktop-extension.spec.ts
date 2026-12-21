@@ -17,6 +17,16 @@ async function freePort(): Promise<number> {
 
 type PageApp = { plugins: { plugins: Record<string, { syncMcpServer(): Promise<void>; resolvedMcpToken(): string }> } };
 
+const platform = process.platform === "win32" || process.platform === "linux" ? process.platform : "darwin";
+
+function connectionHome() {
+  const home = mkdtempSync(join(tmpdir(), "companion-home-"));
+  const env = { HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData") };
+  const file = connectionFilePath(platform, home, env);
+  mkdirSync(dirname(file), { recursive: true });
+  return { env, file };
+}
+
 /** Unpack the bundle Companion hands Claude Desktop and run its server the way Claude Desktop does: `node server/index.js`. */
 function runExtension(bundle: Uint8Array, env: Record<string, string>, messages: unknown[]): Promise<Array<Record<string, any>>> {
   const dir = mkdtempSync(join(tmpdir(), "companion-extension-"));
@@ -54,11 +64,8 @@ test("the Claude Desktop extension's server finds Companion's live bridge throug
       return plugin.resolvedMcpToken();
     });
     // The connection file Companion writes, in a throwaway home so the real one is never touched.
-    const home = mkdtempSync(join(tmpdir(), "companion-home-"));
-    const connection = connectionFilePath(process.platform === "win32" ? "win32" : "darwin", home, { APPDATA: join(home, "AppData") });
-    mkdirSync(dirname(connection), { recursive: true });
-    writeFileSync(connection, connectionFileBody(`http://127.0.0.1:${port}/mcp`, token));
-    const env = { HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData") };
+    const { env, file } = connectionHome();
+    writeFileSync(file, connectionFileBody(`http://127.0.0.1:${port}/mcp`, token));
     const replies = await runExtension(buildExtensionBundle(EXTENSION_VERSION), env, [
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-ai", version: "1" } } },
       { jsonrpc: "2.0", method: "notifications/initialized" },
@@ -75,7 +82,7 @@ test("the Claude Desktop extension's server finds Companion's live bridge throug
 });
 
 test("the extension starts while Obsidian is closed and answers a vault tool once Obsidian opens", async ({ rig }) => {
-  test.skip(process.platform === "win32", "uses a stand-in for macOS open");
+  test.skip(platform === "win32", "uses a shell fixture for the URL opener");
   const port = await freePort();
   const harness = await rig.reset({
     settingsOverride: { mcpEnabled: true, mcpPort: port, mcpAllowWrites: false, mcpToken: "4c6e8a0b2d4f6a8c0e1b3d5f7a9c1e3b" },
@@ -89,19 +96,19 @@ test("the extension starts while Obsidian is closed and answers a vault tool onc
       return plugin.resolvedMcpToken();
     });
     const vault = { name: "Field Notes", path: "/vaults/Field Notes" };
-    const home = mkdtempSync(join(tmpdir(), "companion-home-"));
-    const connection = connectionFilePath(process.platform === "win32" ? "win32" : "darwin", home, { APPDATA: join(home, "AppData") });
-    mkdirSync(dirname(connection), { recursive: true });
+    const { env, file } = connectionHome();
     // Obsidian closed: the connection file still names the port the bridge used last time.
-    writeFileSync(connection, connectionFileBody("http://127.0.0.1:9/mcp", token, vault));
-    // A stand-in for macOS open: records the URI, then does what Companion does once Obsidian is up.
+    writeFileSync(file, connectionFileBody("http://127.0.0.1:9/mcp", token, vault));
+    // Record the launch URI and refresh the connection file as Companion does on startup.
     const bin = mkdtempSync(join(tmpdir(), "companion-open-"));
     const live = join(bin, "bridge.json");
+    const opener = join(bin, platform === "linux" ? "xdg-open" : "open");
+    const argsFile = join(bin, "args.txt");
     writeFileSync(live, connectionFileBody(`http://127.0.0.1:${port}/mcp`, token, vault));
-    writeFileSync(join(bin, "open"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${join(bin, "args.txt")}'\ncp '${live}' '${connection}'\n`);
-    chmodSync(join(bin, "open"), 0o755);
-    const env = { HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData"), PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
-    const replies = await runExtension(buildExtensionBundle(EXTENSION_VERSION), env, [
+    writeFileSync(opener, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\ncp '${live}' '${file}'\n`);
+    chmodSync(opener, 0o755);
+    const extensionEnv = { ...env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
+    const replies = await runExtension(buildExtensionBundle(EXTENSION_VERSION), extensionEnv, [
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-ai", version: "1" } } },
       { jsonrpc: "2.0", method: "notifications/initialized" },
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
@@ -109,7 +116,9 @@ test("the extension starts while Obsidian is closed and answers a vault tool onc
     ]);
     expect(replies.find((reply) => reply.id === 1)!.result.serverInfo.name).toBe("obsidian-vault");
     expect(replies.find((reply) => reply.id === 2)!.result).toEqual({ tools: [] });
-    expect(existsSync(join(bin, "args.txt")) ? readFileSync(join(bin, "args.txt"), "utf8").trim().split("\n") : []).toEqual(["-g", "obsidian://open?vault=Field%20Notes"]);
+    const uri = "obsidian://open?vault=Field%20Notes";
+    expect(existsSync(argsFile) ? readFileSync(argsFile, "utf8").trim().split("\n") : [])
+      .toEqual(platform === "linux" ? [uri] : ["-g", uri]);
     expect(JSON.stringify(replies.find((reply) => reply.id === 3)!.result)).toContain("Notes/Heron.md");
     expect(replies).toContainEqual({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
   } finally {

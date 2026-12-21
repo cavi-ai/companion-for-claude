@@ -5,6 +5,7 @@ const input = {
   model: "claude-sonnet-5",
   systemPromptFile: "/tmp/cc-prompt.md",
   mcpConfigJson: mcpConfigJson(51234, "tok"),
+  mcpConfigFile: "/tmp/cc-mcp.json",
   allowedTools: [cliToolName("vault_search"), cliToolName("note_read")],
   maxTurns: 10,
   sessionId: "0f1e2d3c-4b5a-4968-8776-655443322110",
@@ -20,7 +21,9 @@ describe("buildClaudeArgv", () => {
     expect(argv).toContain("--append-system-prompt-file");
     expect(argv[argv.indexOf("--append-system-prompt-file") + 1]).toBe("/tmp/cc-prompt.md");
     expect(argv[argv.indexOf("--model") + 1]).toBe("claude-sonnet-5");
-    expect(argv[argv.indexOf("--mcp-config") + 1]).toBe(input.mcpConfigJson);
+    expect(argv[argv.indexOf("--mcp-config") + 1]).toBe(input.mcpConfigFile);
+    expect(argv.join(" ")).not.toContain("Bearer ");
+    expect(argv.join(" ")).not.toContain("tok");
     expect(argv[argv.indexOf("--permission-prompt-tool") + 1]).toBe(`mcp__obsidian-vault__${CLI_PERMISSION_TOOL}`);
     expect(argv[argv.indexOf("--session-id") + 1]).toBe(input.sessionId);
     expect(argv[argv.indexOf("--allowedTools") + 1]).toBe("mcp__obsidian-vault__vault_search,mcp__obsidian-vault__note_read");
@@ -56,6 +59,16 @@ describe("buildClaudeArgv", () => {
     expect(() => buildClaudeArgv({ ...input, resumeSessionId: input.sessionId })).toThrow(/exactly one/i);
     expect(() => buildClaudeArgv({ ...input, sessionId: undefined })).toThrow(/exactly one/i);
     expect(() => buildClaudeArgv({ ...input, sessionId: undefined, resumeSessionId: "bad" })).toThrow(/UUID/);
+  });
+
+  it("rejects inline mcpConfigJson containing a Bearer token on argv", () => {
+    expect(() => buildClaudeArgv({ ...input, mcpConfigFile: undefined })).toThrow(/Bearer/i);
+  });
+
+  it("allows inline mcpConfigJson without a Bearer token when no mcpConfigFile is provided", () => {
+    const inline = JSON.stringify({ mcpServers: { "obsidian-vault": { type: "http", url: "http://127.0.0.1:51234/mcp" } } });
+    const argv = buildClaudeArgv({ ...input, mcpConfigFile: undefined, mcpConfigJson: inline });
+    expect(argv[argv.indexOf("--mcp-config") + 1]).toBe(inline);
   });
 });
 

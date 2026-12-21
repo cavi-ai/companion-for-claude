@@ -5,7 +5,10 @@ import type {
   ClaudeDesktopInstallInput,
   ClaudeDesktopInstallResult,
   TerminalLaunchResult,
+  VaultSkillInspection,
+  VaultSkillInstallResult,
 } from "./desktopRuntime";
+import type { GlobalSkillHostId } from "./skillTemplate";
 
 export interface DesktopIntegrationRuntime {
   inspectClaudeCode(): Promise<ClaudeCodeInspection>;
@@ -14,20 +17,24 @@ export interface DesktopIntegrationRuntime {
   refreshConnection?(input: BridgeConnectionInput): Promise<boolean>;
   inspectCliHosts?(): Promise<CliHostInspection[]>;
   connectCliHost?(host: CliHost, input: BridgeConnectionInput): Promise<CliHostInspection>;
+  inspectVaultSkill?(): Promise<VaultSkillInspection>;
+  installVaultSkill?(hostIds?: readonly GlobalSkillHostId[]): Promise<VaultSkillInstallResult>;
   openTerminalAtVault(path: string): Promise<TerminalLaunchResult>;
   resolveClaudeCodeExecutable?(): Promise<string>;
 }
 
 export type DesktopIntegrationStatus = "idle" | "loading" | "ready" | "error";
-export type DesktopRecovery = "retry-refresh" | "retry-claude-code" | "retry-claude-desktop" | "retry-codex" | "retry-agy" | "open-bridge-settings";
+export type DesktopRecovery = "retry-refresh" | "retry-claude-code" | "retry-claude-desktop" | "retry-codex" | "retry-agy" | "retry-vault-skill" | "open-bridge-settings";
 
 export interface DesktopIntegrationViewState {
   status: DesktopIntegrationStatus;
   providerReady: boolean;
-  operation?: "refresh" | "claude-code" | "claude-desktop" | "terminal" | CliHost;
+  operation?: "refresh" | "claude-code" | "claude-desktop" | "vault-skill" | "terminal" | CliHost;
   inspection?: ClaudeCodeInspection;
   /** The agent CLIs Companion can connect, as last checked. */
   hosts?: CliHostInspection[];
+  /** Cross-project `companion-vault` CLI and global SKILL.md installation state. */
+  vaultSkill?: VaultSkillInspection;
   message?: string;
   error?: { message: string; recovery: DesktopRecovery };
   claudeDesktopConfigPath?: string;
@@ -62,6 +69,7 @@ export class DesktopIntegrationCoordinator {
       ...this.state,
       ...(this.state.inspection ? { inspection: structuredClone(this.state.inspection) } : {}),
       ...(this.state.hosts ? { hosts: structuredClone(this.state.hosts) } : {}),
+      ...(this.state.vaultSkill ? { vaultSkill: structuredClone(this.state.vaultSkill) } : {}),
       ...(this.state.error ? { error: { ...this.state.error } } : {}),
     };
   }
@@ -79,9 +87,10 @@ export class DesktopIntegrationCoordinator {
     this.setState({ status: "loading", operation: "refresh", providerReady: this.options.providerReady(), message: "Checking desktop integrations…" });
     const task = (async () => {
       try {
-        const [inspection, hosts] = await Promise.all([
+        const [inspection, hosts, vaultSkill] = await Promise.all([
           this.options.runtime.inspectClaudeCode(),
           this.options.runtime.inspectCliHosts?.(),
+          this.options.runtime.inspectVaultSkill?.(),
         ]);
         if (!this.isCurrent(generation)) return;
         this.setState({
@@ -89,6 +98,7 @@ export class DesktopIntegrationCoordinator {
           providerReady: this.options.providerReady(),
           inspection,
           ...(hosts ? { hosts } : {}),
+          ...(vaultSkill ? { vaultSkill } : {}),
           message: inspection.pluginInstalled && inspection.pluginEnabled
             ? "Claude Code and obsidian-agent are ready."
             : "Companion is ready independently; optional desktop integrations can be set up below.",
@@ -178,6 +188,22 @@ export class DesktopIntegrationCoordinator {
     });
   }
 
+  installVaultSkill(hostIds?: readonly GlobalSkillHostId[]): Promise<void> {
+    return this.runMutation("vault-skill", "Installing cross-project vault skill…", "retry-vault-skill", async (generation) => {
+      const runtime = this.options.runtime;
+      if (!runtime.installVaultSkill) throw new Error("Cross-project vault skill cannot be installed on this device.");
+      const result = await runtime.installVaultSkill(hostIds);
+      const vaultSkill = await runtime.inspectVaultSkill?.();
+      if (!this.isCurrent(generation)) return;
+      this.setState({
+        status: "ready",
+        providerReady: this.options.providerReady(),
+        ...(vaultSkill ? { vaultSkill } : {}),
+        message: `Installed companion-vault CLI and ${result.installedPaths.length} global SKILL.md file(s). No tokens or MCP configs were changed.`,
+      });
+    });
+  }
+
   openTerminal(): Promise<void> {
     return this.runMutation("terminal", "Opening a terminal at this vault…", "retry-claude-code", async (generation) => {
       const result = await this.options.runtime.openTerminalAtVault(this.options.vaultPath);
@@ -242,8 +268,9 @@ export class DesktopIntegrationCoordinator {
 
   private setState(state: DesktopIntegrationViewState): void {
     if (this.disposed) return;
-    // The CLI list stays on screen through other actions until a check or a connect replaces it.
-    this.state = state.hosts || !this.state.hosts ? state : { ...state, hosts: this.state.hosts };
+    // Preserve the CLI list and vault-skill state through unrelated actions until refreshed or updated.
+    const withHosts = state.hosts || !this.state.hosts ? state : { ...state, hosts: this.state.hosts };
+    this.state = withHosts.vaultSkill || !this.state.vaultSkill ? withHosts : { ...withHosts, vaultSkill: this.state.vaultSkill };
     const snapshot = this.snapshot();
     for (const listener of this.listeners) listener(snapshot);
   }

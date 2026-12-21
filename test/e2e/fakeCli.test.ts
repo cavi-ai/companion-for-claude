@@ -51,7 +51,12 @@ describe.skipIf(process.platform === "win32")("fake CLI control requests", () =>
       expect(streamed).toBe("pong from codex (e2e-codex-model)");
       expect(session.sessionId()).toBe("e2e-codex-session");
       const invocations = (await readFile(join(bin, "codex-argv.log"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
-      expect(invocations).toContainEqual({ argv: expect.arrayContaining(["exec", "--json", "-m", "e2e-codex-model", "Use the selected Codex model."]), model: "e2e-codex-model" });
+      expect(invocations).toContainEqual({
+        argv: expect.arrayContaining(["exec", "--json", "-m", "e2e-codex-model", "-"]),
+        model: "e2e-codex-model",
+        stdin: "Use the selected Codex model.",
+      });
+      expect(invocations[0].argv).not.toContain("Use the selected Codex model.");
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

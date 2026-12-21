@@ -1,5 +1,5 @@
 import { setIcon, type SettingDefinitionItem, type SettingGroupItem } from "obsidian";
-import { SUPPORT_URL } from "../project";
+import { REPOSITORY_URL } from "../project";
 import type { PluginSettings } from "../types";
 import { searchSettings, settingsSections, settingVisible, type SettingsCategory } from "../settingsItems/navigation";
 
@@ -104,7 +104,16 @@ export class SettingsNavigation {
       }
     } }];
     const intro = catalog.find((definition) => "type" in definition && definition.type === "group" && !definition.heading);
-    if (intro && "items" in intro) items.push(...(intro.items ?? []).filter((item) => "name" in item && item.name === "Credentials are stored in this vault") as SettingGroupItem[]);
+    if (intro && "items" in intro) {
+      items.push(
+        ...(intro.items ?? []).filter((item) => {
+          if (!("name" in item)) return false;
+          if (item.name === "Credentials are stored in this vault") return true;
+          if (!searching && this.category === "chat" && item.name === "Step 1 — connect to Claude") return settingVisible(item);
+          return false;
+        }) as SettingGroupItem[],
+      );
+    }
     for (const section of selected) {
       if (!section.items.some(settingVisible)) continue;
       items.push({ name: section.title, searchable: false, render: (setting) => {
@@ -118,7 +127,7 @@ export class SettingsNavigation {
     } });
     items.push({ name: "Open source", searchable: false, render: (setting) => {
       setting.settingEl.empty(); setting.settingEl.addClass("cc-settings-open-source");
-      setting.settingEl.createEl("a", { text: "Report an issue", href: SUPPORT_URL });
+      setting.settingEl.createEl("a", { text: "Report an issue", href: `${REPOSITORY_URL}/issues` });
     } });
     return [{ type: "group", cls: "cc-settings-browser", items }];
   }

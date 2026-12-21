@@ -899,3 +899,135 @@ describe("agent tag resolution", () => {
     }
   });
 });
+
+describe("PR-5.1 bounded reads, slicing, schema fix, and profiles", () => {
+  it("clamps negative and oversized limits on list_recent and vault_search", async () => {
+    const app = new App();
+    for (let i = 0; i < 60; i += 1) {
+      app.vault.seed(`Notes/N${String(i).padStart(2, "0")}.md`, `# Note ${i}\nsharedterm\n`);
+    }
+    const vt = new VaultTools(app as never, { allowWrites: false, defaultFolder: "Claude" });
+
+    const negRecent = await vt.output("list_recent", { limit: -5 });
+    expect((negRecent.structured as { notes: unknown[] }).notes).toHaveLength(1);
+
+    const zeroSearch = await vt.output("vault_search", { query: "sharedterm", limit: 0 });
+    expect((zeroSearch.structured as { results: unknown[] }).results).toHaveLength(1);
+
+    const hugeSearch = await vt.output("vault_search", { query: "sharedterm", limit: 999 });
+    expect((hugeSearch.structured as { results: unknown[] }).results).toHaveLength(50);
+  });
+
+  it("supports folder, limit, and cursor pagination on list_titles", async () => {
+    const app = new App();
+    app.vault.seed("Notes/A.md", "# A\n");
+    app.vault.seed("Notes/B.md", "# B\n");
+    app.vault.seed("Notes/C.md", "# C\n");
+    app.vault.seed("Inbox/Z.md", "# Z\n");
+    const vt = new VaultTools(app as never, { allowWrites: false, defaultFolder: "Claude" });
+
+    const page1 = await vt.output("list_titles", { folder: "Notes/", limit: 2 });
+    const s1 = page1.structured as { notes: { path: string; title: string }[]; nextCursor?: string };
+    expect(s1.notes.map((n) => n.path)).toEqual(["Notes/A.md", "Notes/B.md"]);
+    expect(s1.nextCursor).toBe("2");
+    expect(page1.text).toContain("cursor");
+
+    const page2 = await vt.output("list_titles", { folder: "Notes", limit: 2, cursor: s1.nextCursor });
+    const s2 = page2.structured as { notes: { path: string; title: string }[]; nextCursor?: string };
+    expect(s2.notes.map((n) => n.path)).toEqual(["Notes/C.md"]);
+    expect(s2.nextCursor).toBeUndefined();
+  });
+
+  it("supports folder, limit, and cursor pagination on frontmatter_query", async () => {
+    const app = new App();
+    app.vault.seed("Notes/A.md", "---\nstatus: open\n---\nA", { frontmatter: { status: "open" } });
+    app.vault.seed("Notes/B.md", "---\nstatus: open\n---\nB", { frontmatter: { status: "open" } });
+    app.vault.seed("Notes/C.md", "---\nstatus: open\n---\nC", { frontmatter: { status: "open" } });
+    app.vault.seed("Other/D.md", "---\nstatus: open\n---\nD", { frontmatter: { status: "open" } });
+    const vt = new VaultTools(app as never, { allowWrites: false, defaultFolder: "Claude" });
+
+    const page1 = await vt.output("frontmatter_query", { field: "status", value: "open", folder: "Notes", limit: 2 });
+    const s1 = page1.structured as { notes: string[]; nextCursor?: string };
+    expect(s1.notes).toEqual(["Notes/A.md", "Notes/B.md"]);
+    expect(s1.nextCursor).toBe("2");
+    expect(page1.text).toContain("cursor");
+
+    const page2 = await vt.output("frontmatter_query", { field: "status", value: "open", folder: "Notes", limit: 2, cursor: s1.nextCursor });
+    const s2 = page2.structured as { notes: string[]; nextCursor?: string };
+    expect(s2.notes).toEqual(["Notes/C.md"]);
+    expect(s2.nextCursor).toBeUndefined();
+  });
+
+  it("advertises curation_status in vault_search inputSchema and filters results", async () => {
+    const app = new App();
+    app.vault.seed("Clips/New.md", "# New\nagentic memory\n", { frontmatter: { curation_status: "inbox" } });
+    app.vault.seed("Clips/Good.md", "# Good\nagentic memory\n", { frontmatter: { curation_status: "promoted" } });
+    app.vault.seed("Clips/Legacy.md", "# Legacy\nagentic memory\n");
+    const vt = new VaultTools(app as never, { allowWrites: false, defaultFolder: "Claude" });
+
+    const def = vt.definitions().find((d) => d.name === "vault_search");
+    const props = (def?.inputSchema as { properties?: Record<string, unknown> })?.properties ?? {};
+    expect(props.curation_status).toEqual(expect.objectContaining({ type: "string", enum: ["inbox", "promoted", "rejected"] }));
+
+    const promoted = await vt.output("vault_search", { query: "agentic", curation_status: "promoted" });
+    expect((promoted.structured as { results: { path: string }[] }).results.map((r) => r.path)).toEqual(["Clips/Good.md"]);
+  });
+
+  it("slices note_read with offset and maxChars and marks truncation", async () => {
+    const app = new App();
+    app.vault.seed("Notes/Long.md", "0123456789ABCDEFGHIJ");
+    const vt = new VaultTools(app as never, { allowWrites: false, defaultFolder: "Claude" });
+
+    const sliced = await vt.output("note_read", { path: "Notes/Long.md", offset: 5, maxChars: 6 });
+    const structured = sliced.structured as { path: string; content: string; truncated?: boolean; totalChars?: number };
+    expect(structured.content).toBe("56789A");
+    expect(structured.truncated).toBe(true);
+    expect(structured.totalChars).toBe(20);
+    expect(sliced.text).toContain("[truncated —");
+
+    const tail = await vt.output("note_read", { path: "Notes/Long.md", offset: 15, maxChars: 10 });
+    const tailStructured = tail.structured as { content: string; truncated?: boolean; totalChars?: number };
+    expect(tailStructured.content).toBe("FGHIJ");
+    expect(tailStructured.truncated).toBe(false);
+    expect(tailStructured.totalChars).toBe(20);
+  });
+
+  it("does not tell models to set reserved key `type` in update_frontmatter schema", () => {
+    const { vt } = tools(true);
+    const def = vt.definitions().find((d) => d.name === "update_frontmatter");
+    const fieldsProp = ((def?.inputSchema as { properties?: Record<string, { description?: string }> })?.properties ?? {}).fields;
+    expect(fieldsProp?.description).not.toContain("{type:'note'}");
+    expect(fieldsProp?.description).toContain("{status:'active'}");
+  });
+
+  it("filters definitions and blocks disallowed calls under read-lite and research profiles", async () => {
+    const app = new App();
+    app.vault.seed("Notes/Alpha.md", "# Alpha\n");
+    const readLite = new VaultTools(app as never, { allowWrites: true, defaultFolder: "Claude", profile: "read-lite" });
+    const readLiteNames = readLite.definitions().map((d) => d.name);
+    expect(readLiteNames).toEqual([
+      "vault_search",
+      "related_notes",
+      "note_read",
+      "list_recent",
+      "vault_tags",
+      "frontmatter_query",
+    ]);
+    expect(readLite.unavailable("list_titles")).toMatch(/read-lite/);
+    await expect(readLite.output("list_titles", {})).rejects.toThrow(/read-lite/);
+    await expect(readLite.output("note_create", { title: "X", content: "y" })).rejects.toThrow(/read-lite/);
+
+    const registry = new OntologyRegistry({ listSchemaNotes: () => Promise.resolve([]), parseYaml });
+    const research = new VaultTools(app as never, { allowWrites: true, defaultFolder: "Claude", profile: "research", ontology: () => registry });
+    const researchNames = research.definitions().map((d) => d.name);
+    expect(researchNames).toContain("list_titles");
+    expect(researchNames).toContain("get_backlinks");
+    expect(researchNames).toContain("get_outgoing_links");
+    expect(researchNames).toContain("ontology_get");
+    expect(researchNames).toContain("research_project_read");
+    expect(researchNames).toContain("research_audit");
+    expect(researchNames).not.toContain("note_create");
+    expect(researchNames).not.toContain("research_claim_create");
+    await expect(research.output("note_create", { title: "X", content: "y" })).rejects.toThrow(/research/);
+  });
+});

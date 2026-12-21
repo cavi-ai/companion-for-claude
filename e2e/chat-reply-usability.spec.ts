@@ -66,6 +66,7 @@ for (const theme of ["light", "dark"] as const) {
       },
       providerReply: [{ match: ".", replies: ["The draft needs review before it is sent to the team."] }],
     });
+    await expect(page.locator("body")).toHaveClass(new RegExp(`\\btheme-${theme}\\b`));
     await page.evaluate(async () => {
       await (window as unknown as { app: { commands: { executeCommandById(id: string): Promise<void> } } }).app.commands.executeCommandById("claude-companion:open-chat");
     });
@@ -111,6 +112,14 @@ for (const theme of ["light", "dark"] as const) {
     await page.screenshot({ path: test.info().outputPath("reply-actions.png"), timeout: 5000 });
     await save.click();
     await expect.poll(() => page.evaluate(() => (window as unknown as { app: { workspace: { getActiveFile(): { path: string } | null } } }).app.workspace.getActiveFile()?.path)).toMatch(/^Claude\/Chats\//);
+    const savedBody = await page.evaluate(async () => {
+      const app = (window as unknown as { app: {
+        workspace: { getActiveFile(): { path: string } };
+        vault: { read(file: { path: string }): Promise<string> };
+      } }).app;
+      return app.vault.read(app.workspace.getActiveFile());
+    });
+    expect(savedBody).toContain("The draft needs review before it is sent to the team.");
     await page.screenshot({ path: test.info().outputPath("saved-note-open.png"), timeout: 5000 });
     await rig.reloadPlugin();
     await expect(page.locator(".cc-chat-root .cc-user .cc-context-note")).toContainText("active note: UX Source.md");

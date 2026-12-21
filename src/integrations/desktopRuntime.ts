@@ -43,6 +43,13 @@ import {
   type CliHostInspection,
   type VaultConnector,
 } from "./cliHosts";
+import { COMPANION_VAULT_CLI_SOURCE, vaultCliScriptPath } from "../cli/vaultCli";
+import {
+  GLOBAL_SKILL_HOSTS,
+  buildCompanionVaultSkillMd,
+  globalSkillPath,
+  type GlobalSkillHostId,
+} from "./skillTemplate";
 
 export interface ExecResult {
   stdout: string;
@@ -77,9 +84,27 @@ export interface ExecFilePort {
 export interface DesktopFsPort {
   read(path: string): Promise<string | null>;
   backup(path: string): Promise<string | null>;
-  atomicWrite(path: string, body: string): Promise<void>;
+  atomicWrite(path: string, body: string, mode?: number): Promise<void>;
   /** Write bytes, replacing any file at the path. */
   writeBinary(path: string, data: Uint8Array): Promise<void>;
+}
+
+export interface VaultSkillHostState {
+  id: GlobalSkillHostId;
+  label: string;
+  path: string;
+  installed: boolean;
+}
+
+export interface VaultSkillInspection {
+  cliPath: string;
+  cliInstalled: boolean;
+  hosts: VaultSkillHostState[];
+}
+
+export interface VaultSkillInstallResult {
+  cliPath: string;
+  installedPaths: string[];
 }
 
 /** What the caller knows about Companion's bridge before Claude Code has been asked. */
@@ -505,6 +530,44 @@ export class DesktopRuntime {
     return { host, probe: before.probe, registered: true };
   }
 
+  /** Inspect whether `companion-vault.mjs` and the global SKILL.md files are installed. */
+  async inspectVaultSkill(): Promise<VaultSkillInspection> {
+    const env = this.options.env ?? {};
+    const cliPath = vaultCliScriptPath(this.options.platform, this.options.homeDir, env);
+    const cliInstalled = (await this.options.fs.read(cliPath)) !== null;
+    const hosts = await Promise.all(
+      GLOBAL_SKILL_HOSTS.map(async (host) => {
+        const target = globalSkillPath(host.id, this.options.platform, this.options.homeDir);
+        const installed = (await this.options.fs.read(target)) !== null;
+        return { id: host.id, label: host.label, path: target, installed };
+      }),
+    );
+    return { cliPath, cliInstalled, hosts };
+  }
+
+  /**
+   * Install the zero-dependency `companion-vault.mjs` CLI and global SKILL.md
+   * files, backing up skills with different contents before replacing them.
+   */
+  async installVaultSkill(hostIds?: readonly GlobalSkillHostId[]): Promise<VaultSkillInstallResult> {
+    const env = this.options.env ?? {};
+    const cliPath = vaultCliScriptPath(this.options.platform, this.options.homeDir, env);
+    await this.options.fs.atomicWrite(cliPath, COMPANION_VAULT_CLI_SOURCE, 0o755);
+    const targets = hostIds?.length ? hostIds : GLOBAL_SKILL_HOSTS.map((h) => h.id);
+    const skillMd = buildCompanionVaultSkillMd(cliPath);
+    const installedPaths: string[] = [];
+    for (const id of targets) {
+      const target = globalSkillPath(id, this.options.platform, this.options.homeDir);
+      const existing = await this.options.fs.read(target);
+      if (existing !== skillMd) {
+        if (existing !== null) await this.options.fs.backup(target);
+        await this.options.fs.atomicWrite(target, skillMd, 0o644);
+      }
+      installedPaths.push(target);
+    }
+    return { cliPath, installedPaths };
+  }
+
   async openTerminalAtVault(vaultPath: string): Promise<TerminalLaunchResult> {
     const cwdOptions = { ...COMMAND_OPTIONS, cwd: vaultPath };
     const attempts: Array<{ executable: string; args: string[] }> = this.options.platform === "darwin"
@@ -593,17 +656,18 @@ export async function createNodeDesktopRuntime(
       await fs.copyFile(target, backup);
       return backup;
     },
-    async atomicWrite(target, body) {
+    async atomicWrite(target, body, mode = 0o600) {
       await fs.mkdir(path.dirname(target), { recursive: true });
       const temporary = `${target}.tmp-${nodeProcess.pid}-${Date.now()}`;
       try {
-        const handle = await fs.open(temporary, "wx", 0o600);
+        const handle = await fs.open(temporary, "wx", mode);
         try {
           await handle.writeFile(body, "utf8");
           await handle.sync();
         } finally {
           await handle.close();
         }
+        await fs.chmod(temporary, mode).catch(() => {});
         await fs.rename(temporary, target);
       } catch (cause) {
         await fs.rm(temporary, { force: true }).catch(() => {});

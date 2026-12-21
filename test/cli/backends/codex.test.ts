@@ -42,6 +42,16 @@ describe("buildCodexArgv", () => {
     const argv = buildCodexArgv({ ...input, resumeSessionId: "thread-1" });
     expect(argv.slice(-2)).toEqual(["resume", "thread-1"]);
   });
+
+  it("uses '-' argv placeholder and delivers the prompt over stdin", () => {
+    const argv = buildCodexArgv({ ...input, systemPromptText: "SYS", message: "hello" });
+    expect(argv.at(-1)).toBe("-");
+    expect(argv.join(" ")).not.toContain("SYS");
+    expect(argv.join(" ")).not.toContain("hello");
+    expect(codexBackend.stdinPrompt?.({ ...input, systemPromptText: "SYS", message: "hello" })).toBe("SYS\n\nhello");
+    expect(codexBackend.stdinPrompt?.({ ...input, message: "follow up" })).toBe("follow up");
+    expect(codexBackend.stdinPrompt?.(input)).toBeNull();
+  });
 });
 
 describe("codexEnv", () => {
@@ -108,12 +118,14 @@ describe("codexBackend metadata", () => {
 });
 
 describe("codex completion argv", () => {
-  it("folds the system prompt into the trailing prompt with no MCP config", () => {
+  it("uses '-' placeholder with no MCP config and supplies system+message via completionStdinPrompt", () => {
     const argv = codexBackend.buildCompletionArgv({ model: "m", cwd: "/v", message: "hi", systemPromptText: "sys" });
-    expect(argv).toEqual(["exec", "--json", "-C", "/v", "--sandbox", "read-only", "--ignore-user-config", "-m", "m", "sys\n\nhi"]);
+    expect(argv).toEqual(["exec", "--json", "-C", "/v", "--sandbox", "read-only", "--ignore-user-config", "-m", "m", "-"]);
     expect(argv.join(" ")).not.toContain("mcp_servers");
+    expect(codexBackend.completionStdinPrompt?.({ model: "m", cwd: "/v", message: "hi", systemPromptText: "sys" })).toBe("sys\n\nhi");
   });
-  it("omits -m when no model and passes the bare message without a system prompt", () => {
-    expect(codexBackend.buildCompletionArgv({ model: "", cwd: "/v", message: "hi" })).toEqual(["exec", "--json", "-C", "/v", "--sandbox", "read-only", "--ignore-user-config", "hi"]);
+  it("omits -m when no model and passes the bare message via stdin without a system prompt", () => {
+    expect(codexBackend.buildCompletionArgv({ model: "", cwd: "/v", message: "hi" })).toEqual(["exec", "--json", "-C", "/v", "--sandbox", "read-only", "--ignore-user-config", "-"]);
+    expect(codexBackend.completionStdinPrompt?.({ model: "", cwd: "/v", message: "hi" })).toBe("hi");
   });
 });

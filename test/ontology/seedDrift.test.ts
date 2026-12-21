@@ -80,6 +80,14 @@ describe("planSeed", () => {
     expect(planSeed(() => null).map((w) => [w.fileName, w.upgrade])).toEqual(files.map((f) => [f.fileName, false]));
   });
 
+  it("upgrades an unedited source schema to declare curation status", () => {
+    const previous = v2("source")
+      .replace("\nversion: 2\n", "\nversion: 1\n")
+      .replace('\n  - key: curation_status\n    type: "string"', "");
+    expect(planSeed((fileName) => fileName === "source.md" ? previous : v2(fileName.slice(0, -3))))
+      .toEqual([{ fileName: "source.md", content: v2("source"), upgrade: true }]);
+  });
+
   it("upgrades an unedited version 1 research schema and leaves edited or current ones alone", () => {
     const v1Claim = schemaNoteContent({
       name: "claim", version: 1, extendsType: "entity",

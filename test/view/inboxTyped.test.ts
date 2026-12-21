@@ -7,7 +7,7 @@ const settle = async (turns = 24): Promise<void> => {
   for (let turn = 0; turn < turns; turn++) await Promise.resolve();
 };
 
-function harness(clipperSetupNeeded = true): { app: App; view: InboxView; organizeClippings: ReturnType<typeof vi.fn>; triageClippingsWithPicker: ReturnType<typeof vi.fn>; activity: ReturnType<typeof buildPlugin>["activity"] } {
+function harness(clipperSetupNeeded = true, overrides: Record<string, unknown> = {}) {
   const app = new App();
   const organizeClippings = vi.fn(async () => undefined);
   const triageClippingsWithPicker = vi.fn(async () => undefined);
@@ -18,6 +18,7 @@ function harness(clipperSetupNeeded = true): { app: App; view: InboxView; organi
     organizeClippings,
     triageClippingsWithPicker,
     clipperSetup: () => ({ setupNeeded: () => clipperSetupNeeded }),
+    ...overrides,
   }, app);
   return { app, view: new InboxView(new WorkspaceLeaf(app), plugin), organizeClippings, triageClippingsWithPicker, activity: plugin.activity };
 }
@@ -142,6 +143,32 @@ describe("Inbox typed clips", () => {
 
 
 describe("Inbox enrichment across views", () => {
+  it("shows a new clip at a previously enriched path as ready", async () => {
+    const enrichInboxItem = vi.fn(async () => ({ status: "enriched" }));
+    const { app, view, activity } = harness(false, {
+      views: () => ({ enrichInboxItem }),
+      semantic: () => ({ suspendReindex: () => () => {} }),
+    });
+    const path = "Clippings/Clip.md";
+    const original = app.vault.seed(path, "Original clip.");
+    await view.onOpen();
+    try {
+      const root = view.contentEl as unknown as FakeElement;
+      root.querySelector(".cc-inbox-enrich-all")?.dispatchEvent({ type: "click" });
+      await vi.waitFor(() => expect(root.querySelector(".cc-inbox-typed-count")?.textContent).toBe("1 enriched"));
+      await app.fileManager.renameFile(original, "Library/Clip.md");
+      app.vault.trigger("rename", original, path);
+      app.vault.seed(path, "New clip.");
+      await view.render();
+
+      expect(root.querySelector(".cc-inbox-enrichment-status")?.textContent).toBe("Ready");
+      expect(enrichInboxItem).toHaveBeenCalledOnce();
+    } finally {
+      await view.onClose();
+      activity.dispose();
+    }
+  });
+
   it("shows a shared running batch and disables conflicting controls", async () => {
     const { app, view, activity } = harness();
     app.vault.seed("Clippings/Pending.md", "Body");

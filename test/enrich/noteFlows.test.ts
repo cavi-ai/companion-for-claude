@@ -12,46 +12,76 @@ const ui = vi.hoisted(() => ({
   accepted: null as boolean[] | null,
   batch: null as unknown,
   apply: false,
+  defer: false,
   onReview: null as (() => void) | null,
   onFrontmatter: null as (() => void) | null,
   optionCounts: [] as number[],
   proposals: [] as unknown[],
   diffs: [] as Array<{ path: string; description: string }>,
   frontmatter: [] as Array<{ basename: string; proposal: Record<string, unknown>; label: string }>,
+  closedModals: [] as string[],
+  openModals: [] as Array<{ kind: string; close: () => void; finish: (value: unknown) => void }>,
 }));
 const tagger = vi.hoisted(() => ({ summarizeAndTag: vi.fn() }));
 
 vi.mock("../../src/indexing/autoTagger", () => tagger);
 vi.mock("../../src/view/EnrichModal", () => ({
   EnrichOptionsModal: class {
+    private closed = false;
     constructor(_app: unknown, private count: number, private resolve: (value: unknown) => void) {}
-    open(): void { ui.optionCounts.push(this.count); this.resolve(ui.options); }
+    open(): void {
+      ui.optionCounts.push(this.count);
+      if (ui.defer) { ui.openModals.push({ kind: "EnrichOptionsModal", close: () => this.close(), finish: (v) => this.resolve(v) }); return; }
+      this.resolve(ui.options);
+    }
+    close(): void { if (this.closed) return; this.closed = true; ui.closedModals.push("EnrichOptionsModal"); this.resolve(null); }
   },
   EnrichReviewModal: class {
+    private closed = false;
     constructor(_app: unknown, private proposal: unknown, private resolve: (value: unknown) => void) {}
-    open(): void { ui.proposals.push(this.proposal); ui.onReview?.(); this.resolve(ui.decision); }
+    open(): void {
+      ui.proposals.push(this.proposal);
+      ui.onReview?.();
+      if (ui.defer) { ui.openModals.push({ kind: "EnrichReviewModal", close: () => this.close(), finish: (v) => this.resolve(v) }); return; }
+      this.resolve(ui.decision);
+    }
+    close(): void { if (this.closed) return; this.closed = true; ui.closedModals.push("EnrichReviewModal"); this.resolve(null); }
   },
 }));
 vi.mock("../../src/view/DiffModal", () => ({
   DiffModal: class {
+    private closed = false;
     constructor(_app: unknown, private opts: { path: string; description: string }, private resolve: (value: unknown) => void) {}
-    open(): void { ui.diffs.push(this.opts); this.resolve(ui.accepted); }
+    open(): void {
+      ui.diffs.push(this.opts);
+      if (ui.defer) { ui.openModals.push({ kind: "DiffModal", close: () => this.close(), finish: (v) => this.resolve(v) }); return; }
+      this.resolve(ui.accepted);
+    }
+    close(): void { if (this.closed) return; this.closed = true; ui.closedModals.push("DiffModal"); this.resolve(null); }
   },
 }));
 vi.mock("../../src/view/BatchDiffModal", () => ({
   BatchDiffModal: class {
+    private closed = false;
     constructor(_app: unknown, _plans: unknown, private resolve: (value: unknown) => void) {}
-    open(): void { this.resolve(ui.batch); }
+    open(): void {
+      if (ui.defer) { ui.openModals.push({ kind: "BatchDiffModal", close: () => this.close(), finish: (v) => this.resolve(v) }); return; }
+      this.resolve(ui.batch);
+    }
+    close(): void { if (this.closed) return; this.closed = true; ui.closedModals.push("BatchDiffModal"); this.resolve(null); }
   },
 }));
 vi.mock("../../src/view/FrontmatterModal", () => ({
   FrontmatterModal: class {
+    private closed = false;
     constructor(_app: unknown, private basename: string, private proposal: Record<string, unknown>, private label: string, private cb: (apply: boolean) => Promise<void>) {}
     open(): void {
       ui.frontmatter.push({ basename: this.basename, proposal: this.proposal, label: this.label });
       ui.onFrontmatter?.();
+      if (ui.defer) { ui.openModals.push({ kind: "FrontmatterModal", close: () => this.close(), finish: (v) => void this.cb(Boolean(v)) }); return; }
       void this.cb(ui.apply);
     }
+    close(): void { if (this.closed) return; this.closed = true; ui.closedModals.push("FrontmatterModal"); void this.cb(false); }
   },
 }));
 
@@ -89,9 +119,10 @@ const setActive = (app: App, file: TFile | null): void => {
 
 beforeEach(() => {
   clearNotices();
-  ui.options = null; ui.decision = null; ui.accepted = null; ui.batch = null; ui.apply = false;
+  ui.options = null; ui.decision = null; ui.accepted = null; ui.batch = null; ui.apply = false; ui.defer = false;
   ui.onReview = null; ui.onFrontmatter = null;
   ui.optionCounts.length = 0; ui.proposals.length = 0; ui.diffs.length = 0; ui.frontmatter.length = 0;
+  ui.closedModals.length = 0; ui.openModals.length = 0;
   tagger.summarizeAndTag.mockReset();
 });
 
@@ -598,5 +629,103 @@ describe("note review ownership", () => {
     expect(await app.vault.read(app.vault.getAbstractFileByPath("Doc.md") as TFile)).toBe("Replacement body.");
     expect(getNoticeMessages().join("\n")).toContain("no longer available");
     expect(activity.snapshot().records[0]?.state).toBe("needs-attention");
+  });
+});
+
+describe("NoteFlows modal disposal and folder-loop dispose guard", () => {
+  it("closes active DiffModal on dispose and skips writing", async () => {
+    const { app, flows } = rig();
+    app.vault.seed("Notes/Atlas.md", "");
+    const doc = app.vault.seed("Notes/Doc.md", "We met Atlas today.");
+    ui.defer = true;
+    const running = flows.reviewLinkSuggestions(doc);
+    await vi.waitFor(() => expect(ui.openModals.map((m) => m.kind)).toEqual(["DiffModal"]));
+    flows.dispose();
+    expect(ui.closedModals).toEqual(["DiffModal"]);
+    await running;
+    expect(doc._content).toBe("We met Atlas today.");
+  });
+
+  it("closes active BatchDiffModal on dispose and returns null without writing", async () => {
+    const { app, flows } = rig();
+    app.vault.seed("Notes/Atlas.md", "");
+    const clip = app.vault.seed("Clippings/clip.md", "Atlas is mentioned.");
+    ui.defer = true;
+    const running = flows.reviewInboxLinkSuggestions([clip]);
+    await vi.waitFor(() => expect(ui.openModals.map((m) => m.kind)).toEqual(["BatchDiffModal"]));
+    flows.dispose();
+    expect(ui.closedModals).toEqual(["BatchDiffModal"]);
+    await expect(running).resolves.toBeNull();
+    expect(clip._content).toBe("Atlas is mentioned.");
+  });
+
+  it("counts only completed Inbox link writes when disposed during a batch", async () => {
+    const { app, flows, settings } = rig();
+    settings.enrichAutoApply = true;
+    app.vault.seed("Notes/Atlas.md", "");
+    const first = app.vault.seed("Clippings/a.md", "Atlas is mentioned.");
+    const second = app.vault.seed("Clippings/b.md", "Atlas is mentioned again.");
+    const process = app.vault.process.bind(app.vault);
+    const writes = vi.spyOn(app.vault, "process").mockImplementationOnce(async (file, transform) => {
+      const content = await process(file, transform);
+      flows.dispose();
+      return content;
+    });
+
+    const result = await flows.reviewInboxLinkSuggestions([first, second]);
+
+    expect(result).toEqual({
+      appliedFiles: 1,
+      appliedHunks: 1,
+      conflicts: [],
+      failures: [{ path: second.path, message: "Apply failed: Inbox link application stopped." }],
+    });
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(first._content).toBe("[[Atlas]] is mentioned.");
+    expect(second._content).toBe("Atlas is mentioned again.");
+  });
+
+  it("closes active EnrichOptionsModal in enrichFolderFlow on dispose", async () => {
+    const { app, flows } = rig();
+    const note = app.vault.seed("Notes/a.md", "Body.");
+    const enrichSpy = vi.spyOn(flows, "enrichNoteFlow");
+    ui.defer = true;
+    const running = flows.enrichFolderFlow(Object.assign(new TFolder("Notes"), { children: [note] }));
+    await vi.waitFor(() => expect(ui.openModals.map((m) => m.kind)).toEqual(["EnrichOptionsModal"]));
+    flows.dispose();
+    expect(ui.closedModals).toEqual(["EnrichOptionsModal"]);
+    await running;
+    expect(enrichSpy).not.toHaveBeenCalled();
+  });
+
+  it("stops enrichFolderFlow before reading or tidying remaining notes after dispose", async () => {
+    const { app, flows } = rig();
+    const a = app.vault.seed("Notes/a.md", "Body A.");
+    const b = app.vault.seed("Notes/b.md", "Body B.");
+    const c = app.vault.seed("Notes/c.md", "Body C.");
+    ui.options = { ...OPTIONS, lint: true };
+    const visited: string[] = [];
+    vi.spyOn(flows, "enrichNoteFlow").mockImplementation(async (file) => {
+      visited.push(file.path);
+      flows.dispose();
+    });
+    const readSpy = vi.spyOn(app.vault, "cachedRead");
+    await flows.enrichFolderFlow(Object.assign(new TFolder("Notes"), { children: [a, b, c] }));
+    expect(visited).toEqual(["Notes/a.md"]);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(getNoticeMessages()).toEqual([]);
+  });
+
+  it("closes active FrontmatterModal on dispose and skips writing", async () => {
+    const { app, flows } = rig();
+    const note = app.vault.seed("Notes/Doc.md", "body");
+    setActive(app, note);
+    ui.defer = true;
+    const running = flows.suggestFrontmatterForActiveNote();
+    await vi.waitFor(() => expect(ui.openModals.map((m) => m.kind)).toEqual(["FrontmatterModal"]));
+    flows.dispose();
+    expect(ui.closedModals).toEqual(["FrontmatterModal"]);
+    await running;
+    expect(note._content).toBe("body");
   });
 });

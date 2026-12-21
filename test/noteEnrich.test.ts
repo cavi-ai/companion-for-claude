@@ -12,6 +12,10 @@ describe("Tidy safe replacements", () => {
     expect(parseLintResponse(reply("Water teh plants", "Water the plants"), note)).toBe(note.replace("teh", "the"));
     expect(parseLintResponse(JSON.stringify({ complete: true, edits: [] }), note)).toBeNull();
   });
+  it("accepts a preamble-wrapped fenced JSON envelope while keeping safety checks intact", () => {
+    const wrapped = `Here are the edits:\n\`\`\`json\n${reply("Water teh plants", "Water the plants")}\n\`\`\``;
+    expect(parseLintResponse(wrapped, note)).toBe(note.replace("teh", "the"));
+  });
   it.each([
     "---\ntitle: Secret\n---\n\nProse.",
     "```ts\nconst secret = 42;\n```\n\nProse.",

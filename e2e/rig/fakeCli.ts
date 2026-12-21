@@ -42,13 +42,14 @@ esac
 `;
 
 const FAKE_CODEX = `import { createInterface } from "node:readline";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 const args = process.argv.slice(2);
 const modelFlag = args.findIndex(arg => arg === "-m" || arg === "--model");
 const model = modelFlag >= 0 ? args[modelFlag + 1] : null;
-appendFileSync(join(dirname(fileURLToPath(import.meta.url)), "codex-argv.log"), JSON.stringify({ argv: args, model }) + "\\n");
+const stdin = args[0] === "exec" && args.includes("--json") && args.at(-1) === "-" ? readFileSync(0, "utf8") : undefined;
+appendFileSync(join(dirname(fileURLToPath(import.meta.url)), "codex-argv.log"), JSON.stringify({ argv: args, model, ...(stdin !== undefined ? { stdin } : {}) }) + "\\n");
 if (args.includes("--version")) {
   console.log("0.0.0-e2e (codex)");
 } else if (args[0] === "login" && args[1] === "status") {

@@ -10,6 +10,7 @@ import type ClaudeCompanionPlugin from "../src/main";
 import { DEFAULT_SETTINGS, type PluginSettings } from "../src/types";
 import { buildPlugin } from "./fakes/plugin";
 import { ExtractError } from "../src/sources/extract";
+import { EnrichmentQualityError } from "../src/sources/enrichmentQuality";
 import { InboxView, INBOX_VIEW_TYPE } from "../src/view/InboxView";
 import { ChoiceModal } from "../src/view/ChoiceModal";
 import type { WorkspaceViews } from "../src/view/workspaceViews";
@@ -450,6 +451,46 @@ describe("enrichment lifecycle", () => {
       expect.objectContaining({ label: "Clippings/first.md", state: "success" }),
       expect.objectContaining({ label: "Clippings/second.md", message: "Ollama refused connection", state: "error" }),
     ]));
+  });
+
+  it("continues enriching remaining Inbox notes after an EnrichmentQualityError and shows per-file error immediately", async () => {
+    const app = new App();
+    app.vault.seed("Clippings/bad-author.md", "First clip");
+    app.vault.seed("Clippings/second.md", "Second clip");
+    app.vault.seed("Clippings/third.md", "Third clip");
+    const second = deferred<EnrichRunOutcome>();
+    const seen: string[] = [];
+    const plugin = inboxPlugin(app, async (file) => {
+      seen.push(file.path);
+      if (file.path === "Clippings/bad-author.md") {
+        return { status: "failed", error: new EnrichmentQualityError(["fields.author: expected string"]) };
+      }
+      if (file.path === "Clippings/second.md") return second.promise;
+      return { status: "enriched" };
+    });
+    const view = new InboxView(new WorkspaceLeaf(app), plugin);
+    await view.render();
+
+    (view.contentEl as unknown as FakeElement).querySelector(".cc-inbox-enrich-all")?.dispatchEvent({ type: "click" });
+    await settle(12);
+
+    expect(seen).toEqual(["Clippings/bad-author.md", "Clippings/second.md"]);
+    const runningStatuses = (view.contentEl as unknown as FakeElement).querySelectorAll(".cc-inbox-enrichment-status").map((el) => el.textContent);
+    expect(runningStatuses[0]).toContain("fields.author: expected string");
+    expect(runningStatuses[1]).toBe("Enriching…");
+    expect(runningStatuses[2]).toBe("Waiting…");
+
+    second.resolve({ status: "enriched" });
+    await settle(24);
+
+    expect(seen).toEqual(["Clippings/bad-author.md", "Clippings/second.md", "Clippings/third.md"]);
+    expect(plugin.activity.snapshot().records[0]).toMatchObject({
+      completed: 3,
+      total: 3,
+      succeeded: 2,
+      failed: 1,
+      state: "needs-attention",
+    });
   });
 
   it("stops a mobile batch after one exhausted extraction contract instead of sending every remaining clip", async () => {

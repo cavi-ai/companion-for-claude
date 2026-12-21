@@ -15,6 +15,70 @@ const ARTIFACT_CSP =
   "img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; " +
   "form-action 'none'; base-uri 'none';";
 
+function skipHtmlComment(html: string, start: number): number {
+  // HTML5 abrupt-closing empty comments: `<!-->` and `<!--->`.
+  if (html[start + 4] === ">") return start + 5;
+  if (html.startsWith("->", start + 4)) return start + 6;
+  for (let i = start + 4; i < html.length; i++) {
+    if (html[i] === "-" && html[i + 1] === "-") {
+      if (html[i + 2] === ">") return i + 3;
+      if (html[i + 2] === "!" && html[i + 3] === ">") return i + 4;
+    }
+  }
+  // Unclosed HTML comment runs to EOF.
+  return html.length;
+}
+
+function isAsciiWhitespace(ch: string): boolean {
+  // HTML5 Infra ASCII whitespace: strictly TAB, LF, FF, CR, SPACE (never \u00a0 or \x0b).
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\f" || ch === "\r";
+}
+
+function hasNonAsciiWhitespace(html: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    if (!isAsciiWhitespace(html[i]!)) return true;
+  }
+  return false;
+}
+
+function findTagEnd(html: string, start: number): number {
+  // WHATWG HTML5 attribute tokenization: quotes only delimit values immediately after `=`
+  // (+ optional ASCII whitespace), never bare quotes, after `/`, or inside unquoted values.
+  let state: "space" | "name" | "afterName" | "beforeValue" | "unquoted" | "quoted" = "space";
+  let quote = "";
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i]!;
+    if (state === "quoted") {
+      if (ch === quote) state = "space";
+      continue;
+    }
+    if (ch === ">") return i + 1;
+    const ws = isAsciiWhitespace(ch);
+    if (state === "space") {
+      if (!ws && ch !== "/") state = "name";
+    } else if (state === "name") {
+      if (ch === "=") state = "beforeValue";
+      else if (ws) state = "afterName";
+      else if (ch === "/") state = "space";
+    } else if (state === "afterName") {
+      if (ch === "=") state = "beforeValue";
+      else if (ch === "/") state = "space";
+      else if (!ws) state = "name";
+    } else if (state === "beforeValue") {
+      if (ws) continue;
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        state = "quoted";
+      } else {
+        state = "unquoted";
+      }
+    } else if (state === "unquoted") {
+      if (ws) state = "space";
+    }
+  }
+  return -1;
+}
+
 /**
  * Inject the CSP as a `<meta http-equiv>` at the top of `<head>` so it's actually
  * enforced. The `csp` iframe attribute is the abandoned "Embedded Enforcement"
@@ -23,8 +87,62 @@ const ARTIFACT_CSP =
  */
 export function withCsp(html: string): string {
   const meta = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`;
-  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => `${m}${meta}`);
-  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}<head>${meta}</head>`);
+  let htmlEnd = -1;
+  let i = 0;
+
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) break;
+    // Any non-ASCII-whitespace text before <head> implicitly opens <body> in HTML5,
+    // where <meta http-equiv="Content-Security-Policy"> is ignored (WHATWG §4.2.5.3).
+    if (hasNonAsciiWhitespace(html, i, lt)) break;
+
+    if (html.startsWith("<!--", lt)) {
+      i = skipHtmlComment(html, lt);
+      continue;
+    }
+
+    // Allow only <!DOCTYPE ...> declarations before <html>/<head>; stop on closing tags (</...>),
+    // bogus comments (<?...>), or other markup that can close/skip into <body>.
+    if (html.slice(lt, lt + 9).toLowerCase() === "<!doctype") {
+      const gt = html.indexOf(">", lt + 9);
+      if (gt === -1) break;
+      i = gt + 1;
+      continue;
+    }
+
+    const next = html[lt + 1];
+    if (!next || !/[a-zA-Z]/.test(next)) break;
+
+    let nameEnd = lt + 2;
+    let ch: string | undefined;
+    while ((ch = html[nameEnd]) && /[a-zA-Z0-9:-]/.test(ch)) {
+      nameEnd++;
+    }
+    const delim = html[nameEnd];
+    if (delim !== ">" && delim !== "/" && !(delim && isAsciiWhitespace(delim))) {
+      break;
+    }
+    const tag = html.slice(lt + 1, nameEnd).toLowerCase();
+    const tagEnd = findTagEnd(html, nameEnd);
+    if (tagEnd === -1) break;
+
+    if (tag === "head") {
+      return `${html.slice(0, tagEnd)}${meta}${html.slice(tagEnd)}`;
+    }
+    if (tag === "html" && htmlEnd === -1) {
+      htmlEnd = tagEnd;
+      i = tagEnd;
+      continue;
+    }
+    // Any other opening tag (e.g. <style>, <title>, <header>, <body>, <script>) ends the
+    // pre-head prolog; stop so CSP is never injected inside RAWTEXT/RCDATA or body markup.
+    break;
+  }
+
+  if (htmlEnd !== -1) {
+    return `${html.slice(0, htmlEnd)}<head>${meta}</head>${html.slice(htmlEnd)}`;
+  }
   return `${meta}${html}`;
 }
 
@@ -107,7 +225,12 @@ export function renderArtifactInline(
   // click, toggle-close, outside click), or it leaks on `activeDocument` and
   // retains the artifact DOM/HTML closure.
   let closeMenu: ((e: MouseEvent) => void) | null = null;
+  let attachTimer: number | null = null;
   const detachClose = () => {
+    if (attachTimer !== null) {
+      window.clearTimeout(attachTimer);
+      attachTimer = null;
+    }
     if (closeMenu) {
       activeDocument.removeEventListener("mousedown", closeMenu);
       closeMenu = null;
@@ -128,15 +251,22 @@ export function renderArtifactInline(
     e.stopPropagation();
     const opening = !menu.hasClass("is-open");
     menu.toggleClass("is-open", opening);
-    if (!opening) {
-      detachClose();
-      return;
-    }
-    closeMenu = (ev: MouseEvent) => {
-      if (!split.contains(ev.target as Node)) closeMenuNow();
+    detachClose();
+    if (!opening) return;
+    const handler = (ev: MouseEvent) => {
+      if (!split.isConnected || !split.contains(ev.target as Node)) closeMenuNow();
     };
+    closeMenu = handler;
     // Defer so this same click doesn't immediately close it.
-    window.setTimeout(() => closeMenu && activeDocument.addEventListener("mousedown", closeMenu), 0);
+    attachTimer = window.setTimeout(() => {
+      attachTimer = null;
+      if (closeMenu !== handler) return;
+      if (!split.isConnected) {
+        closeMenuNow();
+        return;
+      }
+      activeDocument.addEventListener("mousedown", handler);
+    }, 0);
   });
 
   const iframe = wrap.createEl("iframe", { cls: "cc-artifact-frame" });

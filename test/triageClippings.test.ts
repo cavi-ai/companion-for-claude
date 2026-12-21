@@ -1,5 +1,6 @@
 import { App, clearNotices, getNoticeMessages, getNotices } from "obsidian";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { UtilityUnavailableError } from "../src/providers/endpointPolicy";
 import { DEFAULT_SETTINGS } from "../src/types";
 import type { EnrichOutcomeLike } from "../src/research/triage";
 import { buildPlugin } from "./fakes/plugin";
@@ -61,9 +62,23 @@ describe("finding research themes", () => {
     expect(getNoticeMessages().some((m) => /^Themes: 1 theme across 1 clipping.*\(1 skipped: could not enrich\)$/.test(m))).toBe(true);
   });
 
-  it("a skipped outcome stops before any model call", async () => {
-    const skip = { status: "skipped" as const, reason: "Consent declined" };
-    const { triage, runEnrich, complete } = harness({ "Clippings/a.md": skip, "Clippings/b.md": skip });
+  it("continues past an empty clip and leaves it out of the model payload", async () => {
+    const { triage, runEnrich, complete } = harness({ "Clippings/b.md": { status: "skipped", reason: "b is empty." } });
+
+    await triage();
+
+    expect(runEnrich).toHaveBeenCalledTimes(2);
+    expect(complete).toHaveBeenCalledOnce();
+    const user = complete.mock.calls[0]![1].user;
+    expect(user).toContain("Clippings/a.md");
+    expect(user).not.toContain("Clippings/b.md");
+  });
+
+  it("denied utility fallback stops before any model call", async () => {
+    const denial = new UtilityUnavailableError("Consent declined", {
+      state: "unavailable-without-Claude", backend: "ollama", endpoint: "http://127.0.0.1:11434", reason: "fallback-denied",
+    });
+    const { triage, runEnrich, complete } = harness({ "Clippings/a.md": { status: "failed", error: denial } });
 
     await triage();
 

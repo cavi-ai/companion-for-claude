@@ -9,6 +9,13 @@
 import { strToU8, zipSync } from "fflate";
 import { REPOSITORY_URL } from "../project";
 import { isRecord } from "../records";
+import { COMPANION_APP_DIR, companionDataDir } from "./bridgePaths";
+import {
+  BRIDGE_LAUNCH_OBSIDIAN_SOURCE,
+  BRIDGE_LOOPBACK_CHECK_SOURCE,
+  BRIDGE_PARSE_MESSAGES_SOURCE,
+  bridgeDataDirExpression,
+} from "./bridgeClientSource";
 import type { DesktopPlatform } from "./desktop";
 
 /** Bundle file name; no spaces so every platform's opener takes it as one argument. */
@@ -16,8 +23,6 @@ export const EXTENSION_FILE_NAME = "companion-obsidian-vault.mcpb";
 export const EXTENSION_NAME = "companion-obsidian-vault";
 /** Version of the proxy and manifest; raise it when either changes so Claude Desktop offers the update. */
 export const EXTENSION_VERSION = "1.2.0";
-/** Folder of the connection file, under the platform's per-user application data. */
-const CONNECTION_FOLDER = "Companion for Claude";
 const CONNECTION_FILE = "bridge.json";
 /** The last tool list the bridge served, kept beside the connection file for starts while Obsidian is closed. */
 const TOOLS_FILE = "tools.json";
@@ -30,11 +35,8 @@ export interface ConnectionVault {
 
 /** Where Companion writes the connection file the extension reads; the proxy derives the same path. */
 export function connectionFilePath(platform: DesktopPlatform, homeDir: string, env: Record<string, string | undefined>): string {
-  if (platform === "win32") {
-    const appData = env.APPDATA?.replace(/[\\/]+$/, "") || `${homeDir}\\AppData\\Roaming`;
-    return `${appData}\\${CONNECTION_FOLDER}\\${CONNECTION_FILE}`;
-  }
-  return `${homeDir.replace(/\/+$/, "")}/Library/Application Support/${CONNECTION_FOLDER}/${CONNECTION_FILE}`;
+  const dir = companionDataDir(platform, homeDir, env);
+  return platform === "win32" ? `${dir}\\${CONNECTION_FILE}` : `${dir}/${CONNECTION_FILE}`;
 }
 
 /** Where Companion writes the connector script (PROXY_SOURCE) that agent CLIs run as `node <path>`, beside the connection file. */
@@ -114,9 +116,7 @@ const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
-const FOLDER = process.platform === "win32"
-  ? path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "${CONNECTION_FOLDER}")
-  : path.join(os.homedir(), "Library", "Application Support", "${CONNECTION_FOLDER}");
+const FOLDER = ${bridgeDataDirExpression(COMPANION_APP_DIR)};
 // An agent CLI registered for one vault passes that vault's connection file; Claude Desktop passes none.
 const CONNECTION_FILE = process.argv[2] ? path.resolve(process.argv[2]) : path.join(FOLDER, "${CONNECTION_FILE}");
 const TOOLS_FILE = path.join(path.dirname(CONNECTION_FILE), "${TOOLS_FILE}");
@@ -128,6 +128,7 @@ class Unavailable extends Error {
   constructor(message, reason) { super(message); this.reason = reason; }
 }
 let connection = null;
+let connectionInvalidReason = null;
 let ready = false;
 let session = null;
 let opening = null;
@@ -135,9 +136,19 @@ let launching = null;
 let servedFromCache = false;
 let clientInit = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-desktop", version: "0" } };
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
+${BRIDGE_LOOPBACK_CHECK_SOURCE}
 function readConnection() {
   const value = readJson(CONNECTION_FILE);
-  const next = value && typeof value.url === "string" && typeof value.token === "string" && value.url && value.token ? value : null;
+  const hasFields = value && typeof value.url === "string" && typeof value.token === "string" && value.url && value.token;
+  if (hasFields && !isLoopbackBridgeUrl(value.url)) {
+    connectionInvalidReason = "non-loopback";
+    ready = false;
+    session = null;
+    connection = null;
+    return null;
+  }
+  connectionInvalidReason = null;
+  const next = hasFields ? value : null;
   if (!next || !connection || next.url !== connection.url || next.token !== connection.token) { ready = false; session = null; }
   connection = next;
   return connection;
@@ -154,7 +165,12 @@ function saveTools(tools) {
   } catch { /* the list is only kept for starts while Obsidian is closed */ }
 }
 async function post(message) {
-  if (!connection && !readConnection()) throw new Unavailable("Companion's connection file is missing. " + CONNECT_HINT, "missing");
+  if (!connection && !readConnection()) {
+    if (connectionInvalidReason === "non-loopback") {
+      throw new Unavailable("Refused non-loopback bridge URL in connection file.", "config");
+    }
+    throw new Unavailable("Companion's connection file is missing. " + CONNECT_HINT, "missing");
+  }
   const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer " + connection.token };
   if (session) headers["mcp-session-id"] = session;
   let response;
@@ -171,18 +187,7 @@ async function post(message) {
   if (id) session = id;
   return response;
 }
-async function messagesOf(response) {
-  const text = await response.text();
-  const bodies = (response.headers.get("content-type") || "").includes("text/event-stream")
-    ? text.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim())
-    : [text];
-  const messages = [];
-  for (const body of bodies) {
-    if (!body.trim()) continue;
-    try { messages.push(JSON.parse(body)); } catch { /* not JSON-RPC */ }
-  }
-  return messages;
-}
+${BRIDGE_PARSE_MESSAGES_SOURCE}
 async function openSession() {
   session = null;
   const response = await post({ jsonrpc: "2.0", id: "companion-init", method: "initialize", params: clientInit });
@@ -212,7 +217,7 @@ async function request(message) {
     await response.text();
     throw new Unavailable("Companion's vault bridge answered HTTP " + response.status + ".", "http");
   }
-  const messages = await messagesOf(response);
+  const messages = await parseMessages(response);
   const answer = messages.find((m) => m && m.id === message.id);
   if (!answer) throw new Unavailable("Companion's vault bridge sent no answer.", "http");
   return answer;
@@ -229,26 +234,13 @@ async function attempt(message) {
     return request(message);
   }
 }
-function launchObsidian() {
-  const vault = connection && typeof connection.vault === "string" ? connection.vault : "";
-  const uri = "obsidian://open" + (vault ? "?vault=" + encodeURIComponent(vault) : "");
-  return new Promise((resolve) => {
-    let child;
-    try {
-      child = process.platform === "win32"
-        ? spawn("cmd.exe", ["/d", "/s", "/c", "start \"\" \"" + uri + "\""], { stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true })
-        : spawn("open", ["-g", uri], { stdio: "ignore" });
-    } catch { resolve(false); return; }
-    child.on("error", () => resolve(false));
-    child.on("close", (code) => resolve(code === 0));
-  });
-}
+${BRIDGE_LAUNCH_OBSIDIAN_SOURCE}
 async function reachBridge(message) {
   try {
     return await attempt(message);
   } catch (error) {
     if (!(error instanceof Unavailable) || error.reason !== "closed") throw error;
-    launching = launching || launchObsidian().finally(() => { launching = null; });
+    launching = launching || launchObsidian(connection && connection.vault).finally(() => { launching = null; });
     if (!(await launching)) throw new Unavailable("Obsidian could not be opened. Open Obsidian with Companion's vault bridge turned on.", "closed");
     const deadline = Date.now() + LAUNCH_WAIT_MS;
     let last = error;

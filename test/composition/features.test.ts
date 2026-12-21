@@ -29,11 +29,15 @@ vi.mock("../../src/view/workspaceViews", async (importOriginal) => ({
   WorkspaceViews: capture("views"),
 }));
 vi.mock("../../src/living/feature", () => ({ LivingSources: capture("living") }));
+vi.mock("../../src/cli/chatFeature", () => ({ CliChatFeature: capture("cliChat") }));
+vi.mock("../../src/editor/editorArtifactFeature", () => ({ EditorArtifactFeature: capture("editorArtifacts") }));
 
 import { Platform } from "obsidian";
 import {
+  buildCliChat,
   buildClipperSetup,
   buildDesktopIntegrations,
+  buildEditorArtifactFeature,
   buildLivingSources,
   buildNoteFlows,
   buildOnboarding,
@@ -324,5 +328,126 @@ describe("buildLivingSources", () => {
     expect(resolveSession).toHaveBeenCalledTimes(1);
     // No DOM parser here, so video notes must carry their transcript.
     expect(captured.living!.transcript).toBeUndefined();
+  });
+});
+
+describe("buildCliChat", () => {
+  it("maps plugin members and forwards runtimeOverride wiring", async () => {
+    const m = {
+      router: vi.fn(() => "router"),
+      agentTools: vi.fn(() => "agentTools"),
+      vaultBasePath: vi.fn(() => "/vault"),
+      memoryNotePath: vi.fn(() => "Claude/memory.md"),
+      promptTemplates: vi.fn(async () => ["tmpl"]),
+      chatProjectFor: vi.fn(async () => ({ id: "p1" })),
+      composeSystemPrompt: vi.fn(() => "sys"),
+      setConversationCliSession: vi.fn(async () => undefined),
+    };
+    const host = {
+      app: { id: "app" },
+      settings: { id: "settings" },
+      manifest: { version: "1.2.3" },
+      ...m,
+    };
+    let override: unknown = "rt-1";
+    const runtimeOverride = {
+      get: () => override as never,
+      set: (next: unknown) => { override = next; },
+    };
+    buildCliChat(host as never, { runtimeOverride });
+    const d = captured.cliChat!;
+    expect(d.app).toBe(host.app);
+    host.settings = { id: "settings-2" };
+    expect(call("cliChat", "settings")).toBe(host.settings);
+    host.manifest = { version: "2.0.0" };
+    expect(call("cliChat", "manifestVersion")).toBe("2.0.0");
+    expect(call("cliChat", "router")).toBe("router");
+    expect(call("cliChat", "agentTools")).toBe("agentTools");
+    expect(call("cliChat", "vaultBasePath")).toBe("/vault");
+    expect(call("cliChat", "memoryNotePath")).toBe("Claude/memory.md");
+    expect(await call("cliChat", "promptTemplates")).toEqual(["tmpl"]);
+    expect(await call("cliChat", "chatProjectFor", "c1")).toEqual({ id: "p1" });
+    expect(m.chatProjectFor).toHaveBeenCalledWith("c1");
+    expect(call("cliChat", "composeSystemPrompt", { agent: true })).toBe("sys");
+    expect(m.composeSystemPrompt).toHaveBeenCalledWith({ agent: true });
+    await call("cliChat", "setConversationCliSession", "c1", "s1");
+    expect(m.setConversationCliSession).toHaveBeenCalledWith("c1", "s1");
+    expect(d.runtimeOverride).toBe(runtimeOverride);
+    const ro = d.runtimeOverride as unknown as { get(): unknown; set(v: unknown): void };
+    expect(ro.get()).toBe("rt-1");
+    ro.set("rt-2");
+    expect(override).toBe("rt-2");
+  });
+});
+
+describe("buildEditorArtifactFeature", () => {
+  it("wires artifact, living, note flow, clipping, and publishing callbacks", async () => {
+    const m = {
+      router: vi.fn(() => "router"),
+      providerErrorHint: vi.fn(() => "hint"),
+      openArtifact: vi.fn(),
+      openArtifactWith: vi.fn(),
+      publishArtifact: vi.fn(async () => undefined),
+      renderStatus: vi.fn(),
+      kindOf: vi.fn(() => "video"),
+      openLiving: vi.fn(async () => undefined),
+      enrichNoteFlow: vi.fn(async () => undefined),
+      enrichFolderFlow: vi.fn(async () => undefined),
+      organizeFolder: vi.fn(async () => undefined),
+      publishedItems: vi.fn(() => [{ key: "Notes/a.md" }]),
+      publishNote: vi.fn(async () => undefined),
+      copyLink: vi.fn(async () => undefined),
+      unpublish: vi.fn(async () => undefined),
+    };
+    const host = {
+      app: { id: "app" },
+      settings: { inlineDiffEnabled: true },
+      activity: { id: "activity" },
+      router: m.router,
+      utilityRouting: () => ({ providerErrorHint: m.providerErrorHint }),
+      openArtifact: m.openArtifact,
+      openArtifactWith: m.openArtifactWith,
+      publish: () => ({
+        publishArtifact: m.publishArtifact,
+        publishNote: m.publishNote,
+        copyLink: m.copyLink,
+        unpublish: m.unpublish,
+      }),
+      livingSources: () => ({ renderStatus: m.renderStatus, kindOf: m.kindOf, open: m.openLiving }),
+      noteFlows: () => ({ enrichNoteFlow: m.enrichNoteFlow, enrichFolderFlow: m.enrichFolderFlow }),
+      clippings: () => ({ organizeFolder: m.organizeFolder }),
+      publishing: () => ({ publishedItems: m.publishedItems }),
+    };
+    buildEditorArtifactFeature(host as never);
+    const d = captured.editorArtifacts!;
+    expect(d.app).toBe(host.app);
+    expect(d.activity).toBe(host.activity);
+    expect(call("editorArtifacts", "settings")).toBe(host.settings);
+    expect(call("editorArtifacts", "router")).toBe("router");
+    expect(call("editorArtifacts", "providerErrorHint", "err", "anthropic")).toBe("hint");
+    call("editorArtifacts", "openArtifact", "<p/>", "T");
+    expect(m.openArtifact).toHaveBeenCalledWith("<p/>", "T");
+    call("editorArtifacts", "openArtifactWith", "<p/>", "T", "tab");
+    expect(m.openArtifactWith).toHaveBeenCalledWith("<p/>", "T", "tab");
+    await call("editorArtifacts", "publishArtifact", "<p/>", "T");
+    expect(m.publishArtifact).toHaveBeenCalledWith("<p/>", "T");
+    call("editorArtifacts", "renderLivingStatus", "el", "a.md");
+    expect(m.renderStatus).toHaveBeenCalledWith("el", "a.md");
+    expect(call("editorArtifacts", "hasLivingKind", { path: "a.md" })).toBe(true);
+    await call("editorArtifacts", "openLiving", { path: "a.md" });
+    expect(m.openLiving).toHaveBeenCalled();
+    await call("editorArtifacts", "enrichNoteFlow", { path: "a.md" });
+    expect(m.enrichNoteFlow).toHaveBeenCalled();
+    await call("editorArtifacts", "enrichFolderFlow", { path: "dir" });
+    expect(m.enrichFolderFlow).toHaveBeenCalled();
+    await call("editorArtifacts", "organizeFolder", { path: "dir" });
+    expect(m.organizeFolder).toHaveBeenCalled();
+    expect(call("editorArtifacts", "publishedKeys")).toEqual(["Notes/a.md"]);
+    await call("editorArtifacts", "publishNote", "Notes/a.md");
+    expect(m.publishNote).toHaveBeenCalledWith("Notes/a.md");
+    await call("editorArtifacts", "copyPublishedLink", "Notes/a.md");
+    expect(m.copyLink).toHaveBeenCalledWith("Notes/a.md");
+    await call("editorArtifacts", "unpublishNote", "Notes/a.md");
+    expect(m.unpublish).toHaveBeenCalledWith("Notes/a.md");
   });
 });

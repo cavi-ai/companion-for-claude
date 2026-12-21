@@ -12,6 +12,7 @@ import {
   type ExecResult,
 } from "../../src/integrations/desktopRuntime";
 import { PROXY_SOURCE, vaultConnectionFilePath } from "../../src/integrations/desktopExtension";
+import { buildCompanionVaultSkillMd, globalSkillPath } from "../../src/integrations/skillTemplate";
 
 class FakeExec implements ExecFilePort {
   readonly calls: Array<{ executable: string; args: string[]; options: ExecFileOptions }> = [];
@@ -85,6 +86,22 @@ const readyResponses = (): Map<string, ExecResult | Error | ExecResult[]> => new
 ]);
 
 describe("DesktopRuntime", () => {
+  it("backs up a customized vault skill before installing the shipped version", async () => {
+    const fs = new MemoryFs();
+    const homeDir = "/Users/test";
+    const target = globalSkillPath("claude", "darwin", homeDir);
+    fs.files.set(target, "# My custom vault skill");
+    const runtime = new DesktopRuntime({ exec: new FakeExec(new Map()), fs, platform: "darwin", homeDir });
+
+    const installed = await runtime.installVaultSkill(["claude"]);
+
+    expect(installed.installedPaths).toEqual([target]);
+    expect(fs.files.get(`${target}.backup`)).toBe("# My custom vault skill");
+    expect(fs.files.get(target)).toBe(buildCompanionVaultSkillMd(installed.cliPath));
+    await runtime.installVaultSkill(["claude"]);
+    expect(fs.backups).toEqual([`${target}.backup`]);
+  });
+
   it("streams a managed child process and terminates it on abort without retaining listeners", async () => {
     const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
     const on = (name: string, listener: (...args: unknown[]) => void) => { const set = listeners.get(name) ?? new Set(); set.add(listener); listeners.set(name, set); };

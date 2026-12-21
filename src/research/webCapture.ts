@@ -4,7 +4,7 @@
 // instead of a bare link. IO injected; DOM parsing supplied by the caller.
 
 import Defuddle from "defuddle";
-import { safeWebUrl } from "../discovery/safeUrl";
+import { safePublicWebUrl } from "../discovery/safeUrl";
 
 export interface WebCaptureIo {
   /** Fetch the page body (e.g. Obsidian requestUrl). Throws on network failure. */
@@ -73,7 +73,8 @@ export function redditPostUrl(url: string, doc: Document): string | undefined {
 function redditOnlyFetch(send: typeof fetch): typeof fetch {
   return (input, init) => {
     const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (!REDDIT_HOST.test(new URL(target).hostname)) return Promise.reject(new Error(`Refused a non-Reddit request: ${target}`));
+    const safe = safePublicWebUrl(target);
+    if (!safe || !REDDIT_HOST.test(new URL(safe).hostname)) return Promise.reject(new Error(`Refused a non-Reddit request: ${target}`));
     return send(input, init);
   };
 }
@@ -85,16 +86,20 @@ function redditOnlyFetch(send: typeof fetch): typeof fetch {
  * the one exception, read from Reddit's own feed through `io.fetch`.
  */
 export async function captureWebSource(url: string, io: WebCaptureIo): Promise<WebCaptureResult | undefined> {
-  const safe = safeWebUrl(url);
+  const safe = safePublicWebUrl(url);
   if (!safe) return undefined;
   const html = await io.fetchHtml(safe);
   if (!html.trim()) return undefined;
   const doc = io.parseHtml(html);
   const send = io.fetch;
   const reddit = send ? redditPostUrl(safe, doc) : undefined;
+  const challenge = REDDIT_HOST.test(new URL(safe).hostname) && !!doc.querySelector('form input[name="js_challenge"]');
   const parsed = send && reddit
     ? await new Defuddle(doc, { url: reddit, useAsync: true, fetch: redditOnlyFetch(send) }).parseAsync()
     : new Defuddle(doc, { url: safe, useAsync: false }).parse();
+  // On a challenge page the generic article fallback contains browser instructions.
+  // Accept the feed extractor's post (including its replies) when it succeeds.
+  if (challenge && !io.parseHtml(parsed.content ?? "").querySelector(".reddit.post .post-content")) return undefined;
   const markdown = parsed.content?.trim() ? io.toMarkdown(parsed.content).trim() : "";
   if (!markdown) return undefined;
   return {

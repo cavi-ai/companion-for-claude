@@ -22,9 +22,32 @@ export { assertVaultPath, SEMANTIC_OFF_MESSAGE };
 /** Optional semantic retriever (local embeddings); absent → keyword-only. */
 export type { SemanticSearch };
 
+export type VaultToolsProfile = "read-lite" | "research" | "full";
+
+const READ_LITE_TOOLS: ReadonlySet<string> = new Set([
+  "vault_search",
+  "related_notes",
+  "note_read",
+  "list_recent",
+  "vault_tags",
+  "frontmatter_query",
+]);
+
+const RESEARCH_PROFILE_TOOLS: ReadonlySet<string> = new Set([
+  ...READ_LITE_TOOLS,
+  "get_backlinks",
+  "get_outgoing_links",
+  "list_titles",
+  "ontology_get",
+  "research_project_read",
+  "research_audit",
+]);
+
 export interface VaultToolsOptions {
   allowWrites: boolean;
   defaultFolder: string;
+  /** Restrict advertised and callable tools to a minimal profile (default `"full"`). */
+  profile?: VaultToolsProfile | undefined;
   /** When set + the index is built, vault_search fuses semantic + keyword. */
   semantic?: SemanticSearch;
   /** Ontology registry accessor; absent/null disables typed creation. */
@@ -143,6 +166,8 @@ export class VaultTools {
   async output(name: string, args: Record<string, unknown>): Promise<ToolResult> {
     const record = this.record(name);
     if (!record) throw new Error(name.startsWith("research_") ? `Unknown research tool: ${name}` : `Unknown tool: ${name}`);
+    const profileBlocked = this.profileError(record.def.name);
+    if (profileBlocked) throw new Error(profileBlocked);
     if (record.writes) this.assertWrites();
     return record.run(args);
   }
@@ -152,8 +177,15 @@ export class VaultTools {
     return this.records().find((candidate) => candidate.def.name === canonical);
   }
 
+  private profileError(name: string): string | undefined {
+    const profile = this.opts.profile ?? "full";
+    if (profile === "full") return undefined;
+    const allowed = profile === "read-lite" ? READ_LITE_TOOLS : RESEARCH_PROFILE_TOOLS;
+    return allowed.has(name) ? undefined : `Tool "${name}" is not available under the "${profile}" profile.`;
+  }
+
   private unavailableReason(record: ToolRecord): string | undefined {
-    return record.unavailable ?? (record.writes && !this.opts.allowWrites ? WRITES_OFF_MESSAGE : undefined);
+    return this.profileError(record.def.name) ?? record.unavailable ?? (record.writes && !this.opts.allowWrites ? WRITES_OFF_MESSAGE : undefined);
   }
 
   private assertWrites(): void {

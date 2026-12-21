@@ -2,6 +2,8 @@ import { App, FileSystemAdapter, getLastOpenedModal, Platform } from "obsidian";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopIntegrationRuntime } from "../src/integrations/desktopCoordinator";
 import { DesktopIntegrationsModal } from "../src/view/DesktopIntegrationsModal";
+import { DesktopRuntime, type DesktopFsPort } from "../src/integrations/desktopRuntime";
+import { DesktopIntegrationCoordinator } from "../src/integrations/desktopCoordinator";
 import type ClaudeCompanionPlugin from "../src/main";
 import { buildPlugin } from "./fakes/plugin";
 
@@ -91,5 +93,55 @@ describe("desktop integration plugin wiring", () => {
     plugin.settings.mcpToken = "private-bridge-token";
     Object.assign(plugin as unknown as Record<string, unknown>, { mcpRunning: () => false });
     await expect(plugin.desktopIntegrations().configureClaudeDesktopBridge()).rejects.not.toThrow("private-bridge-token");
+  });
+
+  it("inspects and installs the cross-project vault skill without writing tokens or user MCP configs", async () => {
+    const files = new Map<string, string>();
+    const modes = new Map<string, number | undefined>();
+    const fs: DesktopFsPort = {
+      read: async (target) => files.get(target) ?? null,
+      backup: async () => null,
+      atomicWrite: async (target, body, mode) => {
+        files.set(target, body);
+        modes.set(target, mode);
+      },
+      writeBinary: async () => undefined,
+    };
+    const runtime = new DesktopRuntime({
+      exec: {
+        run: async (_exe, args) => {
+          if (args.includes("--json")) return { stdout: "[]", stderr: "" };
+          return { stdout: "2.1.226", stderr: "" };
+        },
+      },
+      fs,
+      platform: "darwin",
+      homeDir: "/Users/dev",
+      bridge: { enabled: true, port: 22360, token: "never-write-this-token" },
+    });
+    const coordinator = new DesktopIntegrationCoordinator({
+      runtime,
+      providerReady: () => true,
+      vaultPath: "/Users/dev/Vault",
+      vaultName: "Vault",
+      prepareClaudeDesktopBridge: async () => ({ port: 22360, token: "never-write-this-token" }),
+      copy: async () => undefined,
+    });
+
+    await coordinator.refresh();
+    expect(coordinator.snapshot().vaultSkill?.cliInstalled).toBe(false);
+
+    await coordinator.installVaultSkill(["claude", "codex"]);
+    const after = coordinator.snapshot().vaultSkill;
+    expect(after?.cliInstalled).toBe(true);
+    expect(after?.hosts.find((h) => h.id === "claude")?.installed).toBe(true);
+    expect(after?.hosts.find((h) => h.id === "codex")?.installed).toBe(true);
+    expect(after?.hosts.find((h) => h.id === "gemini")?.installed).toBe(false);
+    expect(modes.get(after!.cliPath)).toBe(0o755);
+    expect(modes.get("/Users/dev/.claude/skills/companion-vault/SKILL.md")).toBe(0o644);
+    for (const [target, body] of files.entries()) {
+      expect(target).not.toMatch(/bridge\.json|\.mcp\.json|config\.toml/);
+      expect(body).not.toContain("never-write-this-token");
+    }
   });
 });

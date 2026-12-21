@@ -14,6 +14,11 @@ describe("validateAgainstSchema", () => {
     expect(r.ok).toBe(false);
     expect(r.errors.join(" ")).toMatch(/summary/);
   });
+  it("coerces a model-returned string array for a string field", () => {
+    const r = validateAgainstSchema({ title: "T", site: "S", summary: "Sum", author: ["Alice", "Bob"] }, article);
+    expect(r.ok).toBe(true);
+    expect(r.value.author).toBe("Alice, Bob");
+  });
   it("drops a malformed optional field instead of failing", () => {
     const r = validateAgainstSchema({ title: "T", site: "S", summary: "Sum", topics: "not-an-array" }, article);
     expect(r.ok).toBe(true);

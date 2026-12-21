@@ -1,6 +1,7 @@
 import { CompanionNotice as Notice } from "./notice";
 import { ConnectionController } from "./providers/connection";
 import { registerNativeResultImport } from "./native/controller";
+import { NativeCaptureProfile } from "./sources/nativeCaptureProfile";
 import { registerDeviceGpuCheck } from "./device/controller";
 import { DeviceChatClient } from "./device/client";
 import { DeviceProvider } from "./providers/device";
@@ -15,8 +16,10 @@ import { buildCommandActions } from "./composition/commands";
 import { buildClaudeModels } from "./composition/models";
 import type { ClaudeModelRegistry } from "./claude/modelRegistry";
 import {
+  buildCliChat,
   buildClipperSetup,
   buildDesktopIntegrations,
+  buildEditorArtifactFeature,
   buildLivingSources,
   buildNoteFlows,
   buildOnboarding,
@@ -30,6 +33,7 @@ import {
 import { buildClippings, buildEnrichment, buildMemory, buildSemantic } from "./composition/knowledge";
 import { buildBuildController, buildMcpBridge, buildOptimize } from "./composition/runtime";
 import { buildSystemDeps } from "./composition/system";
+import { registerVaultListeners, registerWorkspaceTracking } from "./composition/vaultEvents";
 import { vaultToolOptions } from "./composition/vaultTools";
 import { RelatedView, RELATED_VIEW_TYPE } from "./view/RelatedView";
 import { ResearchView, ResearchWorkbenchRedirect, RESEARCH_DESK_VIEW_TYPE, RESEARCH_WORKBENCH_VIEW_TYPE } from "./view/ResearchView";
@@ -39,10 +43,7 @@ import { ensureVaultFolder, uniqueNotePath } from "./vault/vaultFiles";
 import { listChatProjects } from "./projects/registry";
 import { ProjectPicker } from "./projects/ProjectPicker";
 import { projectSystemPrompt, projectNoteBody, type ChatProject } from "./projects/model";
-import { PROVENANCE_LANGUAGE } from "./research/draftSections";
 import type { LivingSources } from "./living/feature";
-import { LIVING_STATUS_LANGUAGE } from "./living/view";
-import { renderProvenanceReferences } from "./view/research/provenanceReferences";
 import type { ChatTurnService } from "./chat/turnService";
 import type { MemoryController } from "./memory/controller";
 import type { McpBridgeController } from "./mcp/bridgeController";
@@ -56,21 +57,17 @@ import { DEFAULT_SETTINGS, type PluginSettings, type ArtifactOpenTarget } from "
 import { DESIGN_SYSTEM_PROMPT } from "./artifacts/designSystem";
 import { AGENT_INSTRUCTION, PLAN_MODE_INSTRUCTION } from "./agent/prompt";
 import { inlineDiffExtension } from "./editor/inlineDiffExtension";
-import { reviewInlineWithKeys } from "./editor/reviewKeys";
 import { selectionActionExtension } from "./editor/selectionAction";
-import { editorViewOf } from "./editor/reviewEdits";
-import { inlinePromptExtension, openInlinePrompt } from "./editor/inlinePrompt";
-import { commitModalRewrite, inlineEditMenuTitle, planModalRewrite, runInlineEdit, type ModalRewrite } from "./editor/inlineEdit";
-import { DiffModal } from "./view/DiffModal";
-import { ARTIFACT_HEIGHT, renderArtifactInline, ArtifactModal, openArtifactExternally } from "./artifacts/renderInline";
-import type { McpHttpServer } from "./mcp/server";
+import { inlinePromptExtension } from "./editor/inlinePrompt";
+import type { EditorArtifactFeature } from "./editor/editorArtifactFeature";
+import { ArtifactModal, openArtifactExternally } from "./artifacts/renderInline";
 import { VaultTools } from "./mcp/vaultTools";
-import { catalogPromptProvider, composeResourceProviders, substrateResourceProvider, vaultResourceProvider } from "./mcp/providers";
 import { MEMORY_NOTE_BASENAME } from "./memory/consolidate";
 import { ExternalMcpManager } from "./mcp/externalManager";
+import { readMcpToken } from "./secrets/externalMcp";
 import { externalAnthropicTools } from "./mcp/external";
 import type { AnthropicToolDef } from "./providers/types";
-import { toolAccess, type ToolRunKind } from "./agent/toolAccess";
+import type { ToolRunKind } from "./agent/toolAccess";
 import { parseTemplateNote, TEMPLATE_SCAFFOLD, type PromptTemplate } from "./templates/promptTemplates";
 import type { OrdersController } from "./orders/controller";
 import type { OrdersFeature } from "./orders/ordersFeature";
@@ -79,20 +76,17 @@ import type { ResearchFeature } from "./research/researchFeature";
 import type { DesktopFeature } from "./integrations/desktopFeature";
 import type { ClippingsController } from "./sources/clippings";
 import { stripFrontmatter } from "./markdown/frontmatter";
-import { generateToken } from "./mcp/clientConfig";
 import type { BridgeSetupInput } from "./integrations/desktopRuntime";
 import type { ConnectionVault } from "./integrations/desktopExtension";
 import type { AgentTurnRunner } from "./agent/loop";
-import { CliSession } from "./cli/session";
-import { CliSessionPool, type PoolEntry } from "./cli/sessionPool";
-import { mcpConfigJson } from "./cli/argv";
-import { bridgeTools, CLI_HIDDEN_TOOLS, cliAllowedTools, type InteractiveToolDeps } from "./cli/bridgeTools";
-import { createNodeCliRuntime, type CliRuntime } from "./cli/runtime";
+import type { CliChatFeature } from "./cli/chatFeature";
+import type { InteractiveToolDeps } from "./cli/bridgeTools";
+import type { CliRuntime } from "./cli/runtime";
 import { CliProvider } from "./providers/cliProvider";
+import { agyBackend } from "./cli/backends/agy";
 import { claudeBackend } from "./cli/backends/claude";
 import { codexBackend } from "./cli/backends/codex";
 import { opencodeBackend } from "./cli/backends/opencode";
-import type { CliBackend } from "./cli/backends/types";
 import { type BuildRun } from "./build/run";
 import type { BuildController } from "./build/controller";
 import type { PublishController } from "./publish/controller";
@@ -111,14 +105,13 @@ import {
 } from "./conversations/store";
 import { ConversationsController } from "./conversations/controller";
 import type { SessionActions } from "./conversations/sessionActions";
-import { normalizePath, TFile, TFolder, type Editor } from "obsidian";
+import { normalizePath, TFile, type Editor } from "obsidian";
 import type { SourceEnrichmentController } from "./sources/controller";
 import { OntologyRegistry } from "./ontology/registry";
 import { captureWebSource } from "./research/webCapture";
 import { requestUrlCaptureIo } from "./web/requestFetch";
 import type { WebCapture } from "./context/webCapture";
 import { ActivityStore } from "./activity/store";
-import { beginActivity } from "./activity/progress";
 import { EnrichDiagnostics } from "./sources/enrichDiagnostics";
 import type { DesktopIntegrationRuntime } from "./integrations/desktopCoordinator";
 import type { NoteFlows } from "./enrich/noteFlows";
@@ -230,11 +223,17 @@ export default class ClaudeCompanionPlugin extends Plugin {
   private _cliProvider: CliProvider | null = null;
   private _codexProvider: CliProvider | null = null;
   private _opencodeProvider: CliProvider | null = null;
-  private _cliPool?: CliSessionPool<CliSession>;
-  private get cliPool(): CliSessionPool<CliSession> {
-    return (this._cliPool ??= new CliSessionPool<CliSession>(3));
-  }
+  private _agyProvider: CliProvider | null = null;
   private _cliRuntime: CliRuntime | null | undefined;
+  private _cliChat?: CliChatFeature;
+  private cliChat(): CliChatFeature {
+    return (this._cliChat ??= buildCliChat(this, {
+      runtimeOverride: {
+        get: () => this._cliRuntime,
+        set: (next) => { this._cliRuntime = next; },
+      },
+    }));
+  }
   private _desktopRuntimeLoader: () => Promise<{
     createNodeDesktopRuntime(platform: DesktopPlatform, homeDir: string, env: Record<string, string | undefined>, bridge?: BridgeSetupInput, vault?: ConnectionVault): Promise<DesktopIntegrationRuntime>;
     createNodeManagedProcessPort(): import("./build/desktopExecutor").ManagedProcessPort;
@@ -293,6 +292,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
         if (backend === "claude-cli") return this.router().claudeCli.test();
         if (backend === "codex-cli") return this.router().codexCli.test();
         if (backend === "opencode-cli") return this.router().opencodeCli.test();
+        if (backend === "agy-cli") return this.router().agyCli.test();
         return new ProviderRouter(candidate).resolve("chat").provider.test();
       },
     }));
@@ -333,7 +333,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
   private _orders?: OrdersFeature;
   /** Standing orders, their queued edits, and the persisted state behind both. */
   orders(): OrdersFeature {
-    return (this._orders ??= buildOrders(this, { closeCliSession: (conversationId) => this.cliPool.close(conversationId) }));
+    return (this._orders ??= buildOrders(this, { closeCliSession: (conversationId) => this._cliChat?.close(conversationId) ?? Promise.resolve() }));
   }
   private _publishing?: PublishFeature;
   /** Gist publishing, the published-note registry, and cloud session dispatch. */
@@ -372,6 +372,15 @@ export default class ClaudeCompanionPlugin extends Plugin {
     this.utilityRouting().start();
     this._enrichment?.resetLifecycle();
     await this.loadSettings();
+
+    const nativeCapture = new NativeCaptureProfile(this.app.vault.adapter);
+    const publishCaptureProfile = () => {
+      void nativeCapture.publish(this.settings.sourceInboxFolder)
+        .catch((error: unknown) => console.warn("Companion: native capture destination could not be saved", error));
+    };
+    this.register(this.onSettingsChanged(publishCaptureProfile));
+    this.register(() => nativeCapture.dispose());
+    this.app.workspace.onLayoutReady(publishCaptureProfile);
 
     this.registerViews();
 
@@ -460,30 +469,16 @@ export default class ClaudeCompanionPlugin extends Plugin {
     });
   }
 
+  private _editorArtifacts?: EditorArtifactFeature;
+  editorArtifacts(): EditorArtifactFeature {
+    return (this._editorArtifacts ??= buildEditorArtifactFeature(this));
+  }
+
   /** Inline interactive artifacts, rendered from claude-html fences. */
   private registerArtifactBlocks(): void {
-    // Inline interactive artifacts: ```claude-html ... ```
-    this.registerMarkdownCodeBlockProcessor("claude-html", (source, el, ctx) => {
-      let height = ARTIFACT_HEIGHT;
-      let title = "Claude artifact";
-      const info = ctx.getSectionInfo(el);
-      if (info) {
-        const fence = info.text.split("\n")[info.lineStart] ?? "";
-        const m = /height=(\d+)/.exec(fence);
-        if (m?.[1]) height = parseInt(m[1], 10);
-      }
-      const t = /<title>([^<]+)<\/title>/i.exec(source);
-      if (t?.[1]) title = t[1].trim();
-      renderArtifactInline(el, source, height, title, {
-        open: (h, ti) => this.openArtifact(h, ti),
-        openWith: (h, ti, target) => this.openArtifactWith(h, ti, target),
-        publish: (h, ti) => void this.publish().publishArtifact(h, ti),
-      });
+    this.editorArtifacts().registerArtifactBlocks((lang, handler) => {
+      this.registerMarkdownCodeBlockProcessor(lang, handler);
     });
-    this.registerMarkdownCodeBlockProcessor(PROVENANCE_LANGUAGE, (source, el, ctx) => {
-      renderProvenanceReferences(el, source, (path) => void this.app.workspace.openLinkText(path, ctx.sourcePath));
-    });
-    this.registerMarkdownCodeBlockProcessor(LIVING_STATUS_LANGUAGE, (_source, el, ctx) => this.livingSources().renderStatus(el, ctx.sourcePath));
   }
 
   /**
@@ -492,146 +487,27 @@ export default class ClaudeCompanionPlugin extends Plugin {
    */
   private startAfterLayout(): void {
     const cliProbe = Platform.isMobile ? undefined : this.chatCliProvider().refresh().then(() => this.refreshViews());
-      void this.syncMcpServer();
-      this.research().syncPlanBuildActions();
-      void this.onboarding().runFirstRun(cliProbe).then(() => this.semantic().catchUpIndex());
-      // Schemas/inbox changed since the clipper templates were exported →
-      // the clipper is clipping against a stale schema. Offer once per session.
-      if (this.settings.sourceCaptureEnabled && this.clipperSetup().templatesStale()) {
-        new Notice("Source schemas changed since your Web Clipper templates were exported — re-export from Settings → Source capture.", 9000);
-      }
+    void this.syncMcpServer();
+    this.research().syncPlanBuildActions();
+    void this.onboarding().runFirstRun(cliProbe).then(() => this.semantic().catchUpIndex());
+    // Schemas/inbox changed since the clipper templates were exported →
+    // the clipper is clipping against a stale schema. Offer once per session.
+    if (this.settings.sourceCaptureEnabled && this.clipperSetup().templatesStale()) {
+      new Notice("Source schemas changed since your Web Clipper templates were exported — re-export from Settings → Source capture.", 9000);
+    }
 
-      // Keep the semantic index fresh as notes change (debounced; no-op when
-      // off). Registered AFTER layout-ready so Obsidian's initial vault scan
-      // doesn't fire create/modify for every note and stampede the indexer;
-      // catchUpIndex covers notes that changed while Obsidian was closed.
-      this.registerEvent(this.app.vault.on("modify", (f) => { if (f instanceof TFile && (f.extension === "md" || (f.extension === "pdf" && this.settings.semanticIndexPdfs))) this.semantic().queueReindex(f.path); }));
-      this.registerEvent(this.app.vault.on("create", (f) => { if (f instanceof TFile && (f.extension === "md" || (f.extension === "pdf" && this.settings.semanticIndexPdfs))) this.semantic().queueReindex(f.path); }));
-      this.registerEvent(this.app.vault.on("create", (f) => {
-        if (f instanceof TFile && (f.extension === "md" || f.extension === "csv") && this.settings.sourceCaptureEnabled && this.settings.sourceEnrichOnCreate) this.enrichment().queueEnrich(f);
-      }));
-      this.registerEvent(this.app.vault.on("create", (f) => {
-        if (f instanceof TFile && f.extension === "md") this.clipperSetup().queueVerification(f);
-      }));
-      this.registerEvent(this.app.vault.on("delete", (f) => { if (f instanceof TFile && (f.extension === "md" || f.extension === "pdf")) void this.semantic().indexer()?.removeNote(f.path); }));
-      this.registerEvent(this.app.vault.on("rename", (f, oldPath) => { if (f instanceof TFile && (f.extension === "md" || f.extension === "pdf")) void this.semantic().renameNote(oldPath, f.path); }));
-      this.registerEvent(this.app.vault.on("rename", (f, oldPath) => { void this.conversations().renameAttachments(oldPath, f.path).catch((error: unknown) => new Notice(`Couldn't save renamed chat attachments: ${error instanceof Error ? error.message : String(error)}`)); }));
-      this.registerEvent(this.app.vault.on("delete", (f) => { void this.conversations().invalidateCitations(f.path).catch((error: unknown) => new Notice(`Couldn't save deleted source references: ${error instanceof Error ? error.message : String(error)}`)); }));
-      this.registerEvent(this.app.vault.on("create", (f) => { if (f.path.endsWith(".md")) this.research().scheduleResearchRefresh(f.path); }));
-      this.registerEvent(this.app.vault.on("delete", (f) => { if (f.path.endsWith(".md")) this.research().scheduleResearchRefresh(f.path); }));
-      this.registerEvent(this.app.vault.on("rename", (f, oldPath) => { if (f.path.endsWith(".md") || oldPath.endsWith(".md")) this.research().scheduleResearchRefresh(f.path, oldPath); }));
-      this.registerEvent(this.app.vault.on("rename", (f, oldPath) => { if (f instanceof TFile && f.extension === "md") void this.publish().renameNote(oldPath, f.path); }));
-      this.registerEvent(this.app.vault.on("rename", (f, oldPath) => { void this.build().renameDocuments(oldPath, f.path); }));
-
-      // Inbox ribbon badge: pending count, refreshed on vault + frontmatter
-      // changes (debounced — enrichment stamps source_enriched via frontmatter).
-      this.views().syncInboxBadge();
-      this.registerEvent(this.app.vault.on("create", () => this.views().scheduleInboxBadgeSync()));
-      this.registerEvent(this.app.vault.on("delete", () => this.views().scheduleInboxBadgeSync()));
-      this.registerEvent(this.app.vault.on("rename", () => this.views().scheduleInboxBadgeSync()));
-      this.registerEvent(this.app.metadataCache.on("changed", () => this.views().scheduleInboxBadgeSync()));
-
-      // Reload the ontology when schema notes under the ontology folder change
-      // (debounced; no-op while the feature is off).
-      const inOntology = (path: string): boolean => path.startsWith(`${normalizePath(this.settings.ontologyFolder)}/`);
-      this.registerEvent(this.app.vault.on("modify", (f) => { if (f instanceof TFile && f.extension === "md" && this.settings.ontologyEnabled && inOntology(f.path)) this.onboarding().scheduleOntologyReload(); }));
-      this.registerEvent(this.app.vault.on("create", (f) => { if (f instanceof TFile && f.extension === "md" && this.settings.ontologyEnabled && inOntology(f.path)) this.onboarding().scheduleOntologyReload(); }));
-      this.registerEvent(this.app.vault.on("delete", (f) => { if (f instanceof TFile && f.extension === "md" && this.settings.ontologyEnabled && inOntology(f.path)) this.onboarding().scheduleOntologyReload(); }));
-      this.registerEvent(this.app.vault.on("rename", (f, oldPath) => { if (f instanceof TFile && f.extension === "md" && this.settings.ontologyEnabled && (inOntology(f.path) || inOntology(oldPath))) this.onboarding().scheduleOntologyReload(); }));
-
-      this.orders().start();
+    registerVaultListeners(this, { build: () => this.build() });
+    this.orders().start();
   }
 
   /** Keeps the plan Build action and the last-seen note in step with the workspace. */
   private registerNoteTracking(): void {
-    // Show a "Build" action in the header of any `type: plan` note.
-    this.registerEvent(this.app.workspace.on("file-open", (file) => {
-      if (file?.extension === "md") this.lastMarkdownFile = file;
-      this.research().syncPlanBuildActions();
-    }));
-    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.research().syncPlanBuildActions()));
-    this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
-      const file = this.app.workspace.getActiveViewOfType(MarkdownView)?.file;
-      if (file) this.lastMarkdownFile = file;
-    }));
-    // Active = last focused chat leaf: track it for activateView()'s reuse
-    // preference, and point the store's active conversation at it so a save
-    // from a background tab never steals the slot the user is looking at.
-    this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
-      if (!(leaf?.view instanceof ChatView)) return;
-      this.views().lastFocusedChatLeaf = leaf;
-      const id = leaf.view.getState().conversationId;
-      if (typeof id === "string" && id !== this.convState.activeId) void this.conversations().setActive(id);
-    }));
-    this.registerEvent(this.app.metadataCache.on("changed", () => this.research().syncPlanBuildActions()));
-    this.registerEvent(this.app.metadataCache.on("changed", (file) => {
-      this.research().scheduleResearchRefresh(file.path);
-    }));
+    registerWorkspaceTracking(this, { activeConversationId: () => this.convState.activeId });
   }
 
   /** Right-click entries that mirror commands, on a selection and in the file explorer. */
   private registerContextMenus(): void {
-    this.registerEvent(
-      this.app.workspace.on("editor-menu", (menu, editor, view) => {
-        if (!(view instanceof MarkdownView) || !view.file) return;
-        menu.addItem((item) =>
-          item
-            .setTitle(inlineEditMenuTitle(editor.getSelection()))
-            .setIcon("sparkles")
-            .onClick(() => void this.startInlineEdit(editor, view)),
-        );
-      }),
-    );
-
-    this.registerEvent(
-      this.app.workspace.on("file-menu", (menu, file) => {
-        if (file instanceof TFile && file.extension === "md") {
-          menu.addItem((item) =>
-            item
-              .setTitle("Tidy with Claude…")
-              .setIcon("sparkles")
-              .onClick(() => void this.noteFlows().enrichNoteFlow(file)),
-          );
-          if (this.livingSources().kindOf(file)) {
-            menu.addItem((item) => item.setTitle("Open living view").setIcon("layout-dashboard").onClick(() => void this.livingSources().open(file)));
-          }
-          const published = this.publishing().publishedItems().some((entry) => entry.key === file.path);
-          menu.addItem((item) =>
-            item
-              .setTitle(published ? "Republish to GitHub Gist" : "Publish note to GitHub Gist")
-              .setIcon("share-2")
-              .onClick(() => void this.publish().publishNote(file.path)),
-          );
-          if (published) {
-            menu.addItem((item) =>
-              item
-                .setTitle("Copy published link")
-                .setIcon("link")
-                .onClick(() => void this.publish().copyLink(file.path)),
-            );
-            menu.addItem((item) =>
-              item
-                .setTitle("Unpublish from GitHub Gist")
-                .setIcon("trash")
-                .onClick(() => void this.publish().unpublish(file.path)),
-            );
-          }
-        } else if (file instanceof TFolder) {
-          menu.addItem((item) =>
-            item
-              .setTitle("Tidy notes with Claude…")
-              .setIcon("sparkles")
-              .onClick(() => void this.noteFlows().enrichFolderFlow(file)),
-          );
-          menu.addItem((item) =>
-            item
-              .setTitle("Organize notes into subfolders…")
-              .setIcon("folder-tree")
-              .onClick(() => void this.clippings().organizeFolder(file)),
-          );
-        }
-      }),
-    );
+    this.editorArtifacts().registerContextMenus((ref) => this.registerEvent(ref));
   }
 
   /** Everything `companionCommands` needs, so the definitions stay free of the plugin. */
@@ -665,49 +541,10 @@ export default class ClaudeCompanionPlugin extends Plugin {
 
   /**
    * Edit with Claude at the cursor: the inline prompt opens over the
-   * selection (rewrite) or at the cursor (insert); the flow lives in
-   * editor/inlineEdit.ts and writes only through review.
+   * selection (rewrite) or at the cursor (insert); writes only through review.
    */
   async startInlineEdit(editor: Editor, view: MarkdownView): Promise<void> {
-    const file = view.file;
-    const cm = editorViewOf(editor);
-    if (!file || !cm) {
-      new Notice("Open a note in the editor to edit with Claude.");
-      return;
-    }
-    await runInlineEdit(
-      { doc: editor.getValue(), from: editor.posToOffset(editor.getCursor("from")), to: editor.posToOffset(editor.getCursor("to")) },
-      {
-        path: file.path,
-        inlineDiffEnabled: this.settings.inlineDiffEnabled,
-        openPrompt: (opts) => openInlinePrompt(cm, opts),
-        complete: async (req) => (await this.router().complete("chat", req)).text,
-        currentDoc: () => cm.state.doc.toString(),
-        review: (session) => reviewInlineWithKeys(this.app, cm, session),
-        reviewModal: (rewrite) => this.reviewRewriteInModal(file, cm.state.doc.toString(), rewrite),
-        notice: (message) => new Notice(message),
-        begin: (label) => beginActivity(this.activity, label),
-        failureMessage: (e) => {
-          const message = e instanceof Error ? e.message : String(e);
-          const hint = this.utilityRouting().providerErrorHint(message, this.router().resolve("chat").provider.id);
-          return `Edit failed — ${hint ?? message}`;
-        },
-      },
-    );
-  }
-
-  /**
-   * Inline diff off: per-hunk DiffModal review → vault.process apply. When the
-   * selection isn't unique in the note, the diff is planned against the
-   * selection alone and the apply is anchored at the editor offsets.
-   */
-  private async reviewRewriteInModal(file: TFile, content: string, rewrite: ModalRewrite): Promise<void> {
-    const prepared = planModalRewrite(content, rewrite);
-    const accepted = await new Promise<boolean[] | null>((resolve) =>
-      new DiffModal(this.app, { path: file.path, description: `Rewrite — ${rewrite.instruction}`, plan: prepared.plan }, resolve).open(),
-    );
-    if (!accepted) return;
-    await commitModalRewrite((transform) => this.app.vault.process(file, transform), prepared, accepted, (message) => new Notice(message));
+    return this.editorArtifacts().startInlineEdit(editor, view);
   }
 
   /** Group a folder's clippings into research themes and write its Triage.md board. */
@@ -724,11 +561,12 @@ export default class ClaudeCompanionPlugin extends Plugin {
     this._connection?.dispose();
     this._noteFlows?.dispose();
     this._deviceChat?.cancel();
+    delete this._deviceChat;
     for (const dispose of [...(this.disposables ?? [])].reverse()) dispose();
     this.disposables = [];
     this.settingsListeners?.clear();
     void this.closeCliSessions();
-    for (const cli of [this._cliProvider, this._codexProvider, this._opencodeProvider]) cli?.cancelAll();
+    for (const cli of [this._cliProvider, this._codexProvider, this._opencodeProvider, this._agyProvider]) cli?.cancelAll();
     this._activity?.dispose();
     this.utilityRouting().end();
     this._enrichment?.destroy();
@@ -749,7 +587,18 @@ export default class ClaudeCompanionPlugin extends Plugin {
 
   /** Lazy external-MCP manager; null until first configured use. */
   externalMcp(): ExternalMcpManager {
-    if (!this._externalMcp) this._externalMcp = new ExternalMcpManager(() => this.settings.mcpClientServers, this.manifest.version);
+    if (!this._externalMcp) {
+      this._externalMcp = new ExternalMcpManager(
+        () => this.settings.mcpClientServers,
+        this.manifest.version,
+        {
+          resolveHeaders: (config): Record<string, string> => {
+            const token = readMcpToken(this.secrets(), config);
+            return token ? { authorization: `Bearer ${token}` } : {};
+          },
+        },
+      );
+    }
     return this._externalMcp;
   }
 
@@ -798,6 +647,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
     const store = this.secrets();
     const { moved, settings } = migrateSecrets(loaded, store);
     this.settings = hydrate(settings, store);
+    this._mcpServersSnapshot = JSON.stringify(this.settings.mcpClientServers);
     if (moved.length > 0) {
       await this.persist();
       new Notice(migrationNotice(moved), 15000);
@@ -923,6 +773,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
     switch (this.settings.chatBackend) {
       case "codex-cli": return router.codexCli;
       case "opencode-cli": return router.opencodeCli;
+      case "agy-cli": return router.agyCli;
       default: return router.claudeCli;
     }
   }
@@ -933,6 +784,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
     this._cliProvider ??= new CliProvider(claudeBackend, runtime, () => this.vaultBasePath());
     this._codexProvider ??= new CliProvider(codexBackend, runtime, () => this.vaultBasePath());
     this._opencodeProvider ??= new CliProvider(opencodeBackend, runtime, () => this.vaultBasePath());
+    this._agyProvider ??= new CliProvider(agyBackend, runtime, () => this.vaultBasePath());
     if (!this._router) {
       this._router = new ProviderRouter(this.settings, () => this.utilityRouting().resolveSession(), {
         cliRuntime: runtime,
@@ -940,6 +792,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
         cliProvider: this._cliProvider,
         codexProvider: this._codexProvider,
         opencodeProvider: this._opencodeProvider,
+        agyProvider: this._agyProvider,
         deviceProvider: new DeviceProvider(this.settings.chatBackend === "device" ? this.deviceChat() : null),
       });
     }
@@ -999,128 +852,25 @@ export default class ClaudeCompanionPlugin extends Plugin {
     return this.agentVaultTools;
   }
 
-  /** Desktop only: the Node ports shared by every CLI chat backend. Tests override this. */
+  /** Desktop only: the Node ports shared by every CLI chat backend. Tests override `_cliRuntime`. */
   cliRuntime(): CliRuntime | null {
-    if (this._cliRuntime !== undefined) return this._cliRuntime;
-    if (Platform.isMobile || !(this.app.vault.adapter instanceof FileSystemAdapter)) {
-      this._cliRuntime = null;
-      return null;
-    }
-    this._cliRuntime = createNodeCliRuntime();
-    return this._cliRuntime;
-  }
-
-  private async createChatBridge(binding: { deps: InteractiveToolDeps; run: ToolRunKind; backend: CliBackend }): Promise<{ server: McpHttpServer; port: number; token: string }> {
-    const { McpHttpServer } = await import("./mcp/server");
-    const token = generateToken();
-    const registry = bridgeTools(this.agentTools(), { run: binding.run, deps: binding.deps, permissionPrompt: binding.backend.supportsPermissionPrompt, unavailable: (name) => this.agentTools().unavailable(name) });
-    const server = new McpHttpServer(
-      {
-        port: 0,
-        token,
-        serverInfo: { name: "obsidian-vault", version: this.manifest.version },
-        resources: composeResourceProviders(
-          substrateResourceProvider(this.app, { call: (n, a) => this.agentTools().call(n, a), memoryPath: () => this.memoryNotePath() }),
-          vaultResourceProvider(this.app),
-        ),
-        prompts: catalogPromptProvider(() => this.promptTemplates()),
-      },
-      registry,
-      (level, message) => { if (level === "error") console.error("[Claude Companion chat bridge]", message); },
-      CLI_HIDDEN_TOOLS,
-    );
-    await server.start();
-    const addr = server.address();
-    if (!addr) {
-      await server.stop();
-      throw new Error("The chat bridge did not bind.");
-    }
-    return { server, port: addr.port, token };
-  }
-
-  /** The CLI backend the settings currently select for chat, defaulting to Claude Code for any non-CLI value. */
-  private cliBackendFor(chatBackend: PluginSettings["chatBackend"]): CliBackend {
-    if (chatBackend === "codex-cli") return codexBackend;
-    if (chatBackend === "opencode-cli") return opencodeBackend;
-    return claudeBackend;
+    return this.cliChat().runtime();
   }
 
   async cliTurnRunner(opts: { conversationId: string; run: ToolRunKind; model: string; deps: InteractiveToolDeps; transcript: string; resumeSessionId?: string }): Promise<AgentTurnRunner> {
-    const backend = this.cliBackendFor(this.settings.chatBackend);
-    const cli = this.router().get(backend.id) as CliProvider;
-    const executable = cli.executable();
-    if (!executable) throw new Error(cli.probe() ? `${backend.label} is not signed in. ${backend.signInHint[0]!.toUpperCase()}${backend.signInHint.slice(1)} in a terminal.` : `${backend.label} not found.`);
-    const runtime = this.cliRuntime();
-    const cwd = this.vaultBasePath();
-    if (!runtime || !cwd) throw new Error(`${backend.label} runs on desktop only.`);
-    const vaultDefs = this.agentTools().definitions();
-    const allowedTools = cliAllowedTools(vaultDefs, toolAccess(opts.run, vaultDefs));
-    const signature = JSON.stringify({ run: opts.run, backend: backend.id, model: opts.model, allowedTools, writes: this.settings.agentAllowWrites });
-    const open = () => this.openCliSession(opts, { backend, executable, runtime, cwd, allowedTools });
-    return this.cliPool.acquire(opts.conversationId, signature, open, { fresh: !!opts.resumeSessionId });
-  }
-
-  /** A new CLI session with its own chat bridge and prompt file; on failure everything it opened is released. */
-  private async openCliSession(
-    opts: Parameters<ClaudeCompanionPlugin["cliTurnRunner"]>[0],
-    { backend, executable, runtime, cwd, allowedTools }: { backend: CliBackend; executable: string; runtime: CliRuntime; cwd: string; allowedTools: string[] },
-  ): Promise<PoolEntry<CliSession>> {
-    const project = await this.chatProjectFor(opts.conversationId);
-    const systemPrompt = this.composeSystemPrompt({ agent: true, plan: opts.run === "plan", project });
-    const promptFile = backend.processModel === "persistent" ? await runtime.writeSystemPromptFile(systemPrompt) : "";
-    let bridge: McpHttpServer | null = null;
-    const release = async (): Promise<void> => {
-      await bridge?.stop();
-      if (promptFile) await runtime.removeFile(promptFile);
-    };
-    try {
-      const started = await this.createChatBridge({ deps: opts.deps, run: opts.run, backend });
-      bridge = started.server;
-      const mcpConfig = mcpConfigJson(started.port, started.token);
-      let session: CliSession;
-      let sessionIdToPersist: string | undefined;
-      if (backend.processModel === "persistent") {
-        const sessionId = opts.resumeSessionId ?? crypto.randomUUID();
-        const argv = backend.buildArgv({
-          model: opts.model,
-          systemPromptFile: promptFile,
-          mcpConfigJson: mcpConfig,
-          allowedTools,
-          maxTurns: this.settings.agentMaxIterations,
-          cwd,
-          ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : { sessionId }),
-        });
-        session = new CliSession({ backend, spawn: () => runtime.spawn(executable, argv, cwd), ...(opts.transcript ? { transcript: opts.transcript } : {}) });
-        sessionIdToPersist = sessionId;
-      } else {
-        session = new CliSession({
-          backend,
-          spawnTurn: (argv, env) => runtime.spawn(executable, argv, cwd, env),
-          argvTemplate: { model: opts.model, systemPromptFile: "", mcpConfigJson: mcpConfig, allowedTools, maxTurns: this.settings.agentMaxIterations, cwd },
-          systemPromptText: systemPrompt,
-          onSessionId: (id) => void this.setConversationCliSession(opts.conversationId, id),
-          ...(opts.transcript ? { transcript: opts.transcript } : {}),
-          ...(opts.resumeSessionId ? { initialSessionId: opts.resumeSessionId } : {}),
-        });
-      }
-      if (sessionIdToPersist) await this.setConversationCliSession(opts.conversationId, sessionIdToPersist);
-      return { session, release };
-    } catch (error) {
-      await release();
-      throw error;
-    }
+    return this.cliChat().turnRunner(opts);
   }
 
   invalidateCliSession(conversationId: string): void {
-    this._cliPool?.invalidate(conversationId);
+    this._cliChat?.invalidate(conversationId);
   }
 
   interruptCliTurn(conversationId: string): void {
-    this._cliPool?.interrupt(conversationId);
+    this._cliChat?.interrupt(conversationId);
   }
 
   async closeCliSessions(): Promise<void> {
-    await this._cliPool?.closeAll();
+    await this._cliChat?.closeAll();
   }
 
   async setConversationCliSession(conversationId: string, sessionId: string): Promise<void> {

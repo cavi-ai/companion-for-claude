@@ -32,6 +32,24 @@ describe("requestUrlFetch", () => {
     controller.abort();
     await expect(pending).rejects.toThrow("aborted");
   });
+
+  it("removes the abort listener after both normal resolution and rejection", async () => {
+    const ac1 = new AbortController();
+    const add1 = vi.spyOn(ac1.signal, "addEventListener");
+    const rem1 = vi.spyOn(ac1.signal, "removeEventListener");
+    await requestUrlFetch(async () => reply(200, "ok") as never)("https://x.test", { signal: ac1.signal });
+    expect(add1).toHaveBeenCalledTimes(1);
+    expect(rem1).toHaveBeenCalledWith("abort", add1.mock.calls[0]![1]);
+
+    const ac2 = new AbortController();
+    const add2 = vi.spyOn(ac2.signal, "addEventListener");
+    const rem2 = vi.spyOn(ac2.signal, "removeEventListener");
+    await expect(
+      requestUrlFetch(async () => { throw new Error("network down"); })("https://x.test", { signal: ac2.signal }),
+    ).rejects.toThrow("network down");
+    expect(add2).toHaveBeenCalledTimes(1);
+    expect(rem2).toHaveBeenCalledWith("abort", add2.mock.calls[0]![1]);
+  });
 });
 
 describe("requestUrlCaptureIo", () => {

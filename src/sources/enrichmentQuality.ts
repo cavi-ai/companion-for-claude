@@ -116,7 +116,12 @@ function fieldTypeError(type: FieldType, value: unknown): string | undefined {
 }
 
 function missingRequired(value: unknown): boolean {
-  return value === undefined || value === null || (typeof value === "string" && value.trim().length === 0) || (Array.isArray(value) && value.length === 0);
+  return (
+    value === undefined
+    || value === null
+    || (typeof value === "string" && value.trim().length === 0)
+    || (Array.isArray(value) && value.every((item) => item === null || item === undefined || (typeof item === "string" && item.trim().length === 0)))
+  );
 }
 
 export function validateEnrichment(

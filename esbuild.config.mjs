@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { builtinModules } from "node:module";
 import process from "node:process";
 import { gzipSync } from "fflate";
+import { compressedEmbeddedAssets } from "./tools/compress-embedded-assets.mjs";
 import { compressedSkillRegistry } from "./tools/compress-skill-registry.mjs";
 
 const prod = process.argv[2] === "production";
@@ -39,7 +40,7 @@ await fs.writeFile(".build/embed-worker.txt.gz", gzipSync(await fs.readFile(".bu
 const context = await esbuild.context({
   banner: { js: banner },
   entryPoints: ["src/main.ts"],
-  plugins: [compressedSkillRegistry(), {
+  plugins: [compressedEmbeddedAssets(), compressedSkillRegistry(), {
     name: "yaml-tokenizer-tree-shaking",
     setup(build) {
       // YAML's barrel otherwise retains unused document/schema initializers.
@@ -72,7 +73,6 @@ const context = await esbuild.context({
   ],
   format: "cjs",
   target: "es2021",
-  loader: { ".gz": "binary" },
   logLevel: "info",
   sourcemap: prod ? false : "inline",
   treeShaking: true,

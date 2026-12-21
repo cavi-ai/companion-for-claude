@@ -33,12 +33,14 @@ export interface IndexData {
   notes: Record<string, NoteEntry>;
 }
 
+type PersistedChunk = { ord: number; text: string; vector: string };
+
 /** The on-disk shape: IndexData with each vector encoded by encodeVector. */
 export interface PersistedIndex {
   version: number;
   model: string;
   dim: number;
-  notes: Record<string, { hash: string; mtime: number; chunks: Array<{ ord: number; text: string; vector: string }> }>;
+  notes: Record<string, { hash: string; mtime: number; chunks: PersistedChunk[] }>;
 }
 
 /** A vector as base64 little-endian float32. */
@@ -84,20 +86,29 @@ export function emptyIndex(model: string): IndexData {
  * The notes with every vector read back, or null when any entry lacks the fields
  * the store reads (hash, mtime, chunks[] of ord/text/`dim`-long finite vector).
  */
-function readNotes(notes: Record<string, unknown>, dim: number, readVector: (vector: unknown) => number[] | null): Record<string, NoteEntry> | null {
+function readNotes(
+  notes: Record<string, unknown>,
+  dim: number,
+  readVector: (vector: unknown) => number[] | null,
+  keepEncoded = false,
+): { notes: Record<string, NoteEntry>; encoded?: Map<string, PersistedChunk[]> } | null {
   const out: Record<string, NoteEntry> = {};
+  const encoded = keepEncoded ? new Map<string, PersistedChunk[]>() : undefined;
   for (const [path, entry] of Object.entries(notes)) {
     if (!isRecord(entry) || typeof entry.hash !== "string" || !Number.isFinite(entry.mtime) || !Array.isArray(entry.chunks)) return null;
     const chunks: ChunkRecord[] = [];
+    const encodedChunks: PersistedChunk[] | undefined = encoded ? [] : undefined;
     for (const chunk of entry.chunks as unknown[]) {
       if (!isRecord(chunk) || !Number.isInteger(chunk.ord) || (chunk.ord as number) < 0 || typeof chunk.text !== "string") return null;
       const vector = readVector(chunk.vector);
       if (!vector) return null;
       chunks.push({ ord: chunk.ord as number, text: chunk.text, vector });
+      if (encodedChunks) encodedChunks.push({ ord: chunk.ord as number, text: chunk.text, vector: chunk.vector as string });
     }
     out[path] = { hash: entry.hash, mtime: entry.mtime as number, chunks };
+    if (encoded && encodedChunks) encoded.set(path, encodedChunks);
   }
-  return out;
+  return encoded ? { notes: out, encoded } : { notes: out };
 }
 
 const legacyVector = (dim: number) => (vector: unknown): number[] | null =>
@@ -120,6 +131,7 @@ function noteBytes(path: string, hash: string, mtime: number, chunks: readonly S
  */
 export class SemanticStore {
   private serializedNotesBytes: number | null = null;
+  private encodedChunks = new Map<string, PersistedChunk[]>();
   constructor(private data: IndexData) {}
 
   /** Rebuild from persisted JSON, or start empty if absent/stale/model-changed/corrupt. */
@@ -137,13 +149,21 @@ export class SemanticStore {
       return new SemanticStore(emptyIndex(model));
     }
     const dim = d.dim as number;
-    const notes = readNotes(d.notes, dim, d.version === INDEX_VERSION ? (vector) => decodeVector(vector, dim) : legacyVector(dim));
-    if (!notes) return new SemanticStore(emptyIndex(model));
+    const isCurrentVersion = d.version === INDEX_VERSION;
+    const loaded = readNotes(
+      d.notes,
+      dim,
+      isCurrentVersion ? (vector) => decodeVector(vector, dim) : legacyVector(dim),
+      isCurrentVersion,
+    );
+    if (!loaded) return new SemanticStore(emptyIndex(model));
     // Version 1 was chunked before fenced headings and empty frontmatter were
     // handled. An mtime no file has makes the next build re-read each note once;
     // only notes whose chunks changed are re-embedded.
-    if (d.version === LEGACY_INDEX_VERSION) for (const entry of Object.values(notes)) entry.mtime = REREAD_MTIME;
-    return new SemanticStore({ version: INDEX_VERSION, model, dim, notes });
+    if (d.version === LEGACY_INDEX_VERSION) for (const entry of Object.values(loaded.notes)) entry.mtime = REREAD_MTIME;
+    const store = new SemanticStore({ version: INDEX_VERSION, model, dim, notes: loaded.notes });
+    if (loaded.encoded) store.encodedChunks = loaded.encoded;
+    return store;
   }
 
   get model(): string {
@@ -158,7 +178,12 @@ export class SemanticStore {
   toJSON(): PersistedIndex {
     const notes: PersistedIndex["notes"] = {};
     for (const [path, entry] of Object.entries(this.data.notes)) {
-      notes[path] = { hash: entry.hash, mtime: entry.mtime, chunks: entry.chunks.map((c) => ({ ord: c.ord, text: c.text, vector: encodeVector(c.vector) })) };
+      let chunks = this.encodedChunks.get(path);
+      if (!chunks) {
+        chunks = entry.chunks.map((c) => ({ ord: c.ord, text: c.text, vector: encodeVector(c.vector) }));
+        this.encodedChunks.set(path, chunks);
+      }
+      notes[path] = { hash: entry.hash, mtime: entry.mtime, chunks: chunks.map((c) => ({ ...c })) };
     }
     return { version: INDEX_VERSION, model: this.data.model, dim: this.data.dim, notes };
   }
@@ -207,6 +232,7 @@ export class SemanticStore {
     if (this.serializedNotesBytes !== null) this.serializedNotesBytes += noteBytes(path, hash, mtime, chunks)
       - (old ? noteBytes(path, old.hash, old.mtime, old.chunks) : 0);
     this.data.notes[path] = { hash, mtime, chunks };
+    this.encodedChunks.delete(path);
     const first = chunks[0];
     if (first?.vector.length) this.data.dim = first.vector.length;
   }
@@ -215,14 +241,17 @@ export class SemanticStore {
     const old = this.data.notes[path];
     if (old && this.serializedNotesBytes !== null) this.serializedNotesBytes -= noteBytes(path, old.hash, old.mtime, old.chunks);
     delete this.data.notes[path];
+    this.encodedChunks.delete(path);
   }
 
   renameNote(oldPath: string, newPath: string): void {
     const e = this.data.notes[oldPath];
     if (!e || oldPath === newPath) return;
+    const cached = this.encodedChunks.get(oldPath);
     this.removeNote(oldPath);
     this.removeNote(newPath);
     this.upsertNote(newPath, e.hash, e.mtime, e.chunks);
+    if (cached) this.encodedChunks.set(newPath, cached);
   }
 
   /** Drop indexed notes whose paths are no longer present in the vault. */

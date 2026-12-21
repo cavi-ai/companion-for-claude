@@ -9,9 +9,30 @@ export function sourceUrlFromProperties(properties: Readonly<Record<string, unkn
   return undefined;
 }
 
-/** Read the URL the Web Clipper stamps into frontmatter (`source:` or `url:`). */
+/** A native share may save just a URL, without Web Clipper properties. */
+function sharedBodyUrl(body: string): string | undefined {
+  const value = body.trim();
+  if (!/^https?:\/\/\S+$/i.test(value)) return undefined;
+  try {
+    const url = new URL(value);
+    return url.hostname && !url.username && !url.password ? value : undefined;
+  } catch { return undefined; }
+}
+
+/** Read explicit source properties, or the complete body of a URL-only share. */
 export function parseClipUrl(content: string): string | undefined {
-  return sourceUrlFromProperties(prepareSourceMarkdown(content).properties);
+  const prepared = prepareSourceMarkdown(content);
+  return sourceUrlFromProperties(prepared.properties) ?? sharedBodyUrl(prepared.body);
+}
+
+/** Empty, URL-only and Reddit placeholder bodies need their source page. */
+export function clipNeedsPage(body: string, url: string | undefined): boolean {
+  const text = body.trim();
+  if (!text || (url !== undefined && sharedBodyUrl(body) === url)) return true;
+  if (!url || !/^(?:#+\s*)?reddit$/i.test(text)) return false;
+  try {
+    return /^(?:redd\.it|(?:[\w-]+\.)*reddit\.com)$/i.test(new URL(url).hostname);
+  } catch { return false; }
 }
 
 /** A `type:` stamp from a Companion-generated clipper template wins outright. */
@@ -26,8 +47,7 @@ export function detectType(capture: RawCapture): SourceType {
   if (capture.kind === "datafile") return "dataset";
   const stamped = parseStampedType(capture.content);
   if (stamped) return stamped;
-  // Classify on the clip's stamped source URL only — a YouTube link merely
-  // mentioned in an article body must not flip it to a video.
+  // Links mentioned in the middle of an article are not its source.
   try {
     const url = new URL(capture.url ?? parseClipUrl(capture.content) ?? "");
     if (url.protocol !== "https:" && url.protocol !== "http:") return "article";

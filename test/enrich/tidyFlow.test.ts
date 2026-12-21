@@ -1,4 +1,4 @@
-import { App, FakeElement, getLastOpenedModal, getNoticeMessages, Modal, parseYaml } from "obsidian";
+import { App, FakeElement, getLastOpenedModal, getNoticeMessages, Modal, parseYaml, TFolder } from "obsidian";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActivityStore } from "../../src/activity/store";
 import { NoteFlows } from "../../src/enrich/noteFlows";
@@ -103,5 +103,86 @@ describe("Tidy request to reviewed write", () => {
     await pending;
     expect(opened).not.toHaveBeenCalled();
     expect(await r.app.vault.read(r.file)).toBe(before);
+  });
+
+  it("closes real DiffModal, BatchDiffModal, and EnrichOptionsModal when disposed", async () => {
+    // DiffModal via reviewLinkSuggestions
+    {
+      const r = rig();
+      r.app.vault.seed("Atlas.md", "# Atlas");
+      const doc = r.app.vault.seed("Doc.md", "We met Atlas today.");
+      const pending = r.flows.reviewLinkSuggestions(doc);
+      await vi.waitFor(() => expect((getLastOpenedModal()?.titleEl as unknown as FakeElement)?.textContent).toContain("Proposed edit"));
+      const modal = getLastOpenedModal()!;
+      expect(modal.closed).toBe(false);
+      r.flows.dispose();
+      expect(modal.closed).toBe(true);
+      await pending;
+      expect(await r.app.vault.read(doc)).toBe("We met Atlas today.");
+    }
+
+    // BatchDiffModal via reviewInboxLinkSuggestions
+    {
+      const r = rig();
+      r.app.vault.seed("Atlas.md", "# Atlas");
+      const clip = r.app.vault.seed("Clippings/Clip.md", "Atlas is mentioned.");
+      const pending = r.flows.reviewInboxLinkSuggestions([clip]);
+      await vi.waitFor(() => expect((getLastOpenedModal()?.titleEl as unknown as FakeElement)?.textContent).toContain("Review suggested links"));
+      const modal = getLastOpenedModal()!;
+      expect(modal.closed).toBe(false);
+      r.flows.dispose();
+      expect(modal.closed).toBe(true);
+      await expect(pending).resolves.toBeNull();
+      expect(await r.app.vault.read(clip)).toBe("Atlas is mentioned.");
+    }
+
+    // EnrichOptionsModal via enrichFolderFlow
+    {
+      const r = rig();
+      const folder = Object.assign(new TFolder("Notes"), { children: [r.file] });
+      const pending = r.flows.enrichFolderFlow(folder);
+      await vi.waitFor(() => expect((getLastOpenedModal()?.titleEl as unknown as FakeElement)?.textContent).toContain("Tidy note"));
+      const modal = getLastOpenedModal()!;
+      expect(modal.closed).toBe(false);
+      r.flows.dispose();
+      expect(modal.closed).toBe(true);
+      await pending;
+    }
+  });
+
+  it("halts enrichFolderFlow across remaining notes when disposed during the first note review", async () => {
+    const r = rig();
+    const second = r.app.vault.seed("Second.md", "# Second\n\nWater teh plants again.\n");
+    const readSpy = vi.spyOn(r.app.vault, "cachedRead");
+    const folder = Object.assign(new TFolder("Notes"), { children: [r.file, second] });
+    const pending = r.flows.enrichFolderFlow(folder);
+    await vi.waitFor(() => expect((getLastOpenedModal()?.titleEl as unknown as FakeElement)?.textContent).toContain("Tidy 2 notes"));
+    const picker = getLastOpenedModal()!.contentEl as unknown as FakeElement;
+    const switches = picker.querySelectorAll('[role="switch"]');
+    for (const el of switches.slice(0, 3)) el.querySelector("input")!.dispatchEvent({ type: "change" });
+    choose(picker, "Tidy");
+    await review();
+    const reviewModal = getLastOpenedModal()!;
+    r.flows.dispose();
+    expect(reviewModal.closed).toBe(true);
+    await pending;
+    expect(readSpy.mock.calls.map(([file]) => file.path)).not.toContain("Second.md");
+    expect(r.router.anthropic.stream).toHaveBeenCalledTimes(1);
+    expect(await r.app.vault.read(r.file)).toContain("teh plants");
+    expect(await r.app.vault.read(second)).toContain("teh plants");
+  });
+
+  it("clears the Stop action on the Activity card when Tidy fails", async () => {
+    const r = rig();
+    vi.spyOn(r.router.anthropic, "stream").mockImplementation(async (_request, handlers) => {
+      handlers.onText("not valid json");
+      handlers.onDone("not valid json");
+    });
+
+    await r.flows.enrichNoteFlow(r.file, options);
+
+    const record = r.activity.snapshot().records[0];
+    expect(record).toMatchObject({ state: "needs-attention", recovery: [] });
+    expect(record?.technicalDetails).toContain("copyedit reply was incomplete");
   });
 });

@@ -6,6 +6,7 @@ const input = {
   model: "claude-sonnet-5",
   systemPromptFile: "/tmp/cc-prompt.md",
   mcpConfigJson: mcpConfigJson(51234, "tok"),
+  mcpConfigFile: "/tmp/cc-mcp.json",
   allowedTools: [cliToolName("vault_search")],
   maxTurns: 10,
   sessionId: "0f1e2d3c-4b5a-4968-8776-655443322110",

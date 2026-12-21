@@ -55,3 +55,6 @@ export function optStr(v: unknown): string | undefined {
 export function num(v: unknown, dflt: number): number {
   return typeof v === "number" && Number.isFinite(v) ? v : dflt;
 }
+export function clampLimit(v: unknown, dflt: number, max: number): number {
+  return Math.min(Math.max(Math.trunc(num(v, dflt)), 1), max);
+}

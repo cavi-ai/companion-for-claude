@@ -36,6 +36,15 @@ describe("native fixture ownership", () => {
     expect(await readFile(join(path, ".obsidian", "user.json"), "utf8")).toBe("{}");
     await expect(readFile(join(path, "Notes", "Owned.md"))).rejects.toThrow();
   });
+  it("resets a seeded vault after the plugin publishes its capture profile", async () => {
+    const path = await vault();
+    await writeFile(join(path, "Owned.md"), "Fixture");
+    await recordVaultOwnership(path);
+    await writeFile(join(path, ".companion-capture.json"), '{"version":1}\n');
+    await resetOwnedVault(path);
+    await expect(readFile(join(path, "Owned.md"))).rejects.toThrow();
+    expect(await readFile(join(path, ".companion-capture.json"), "utf8")).toBe('{"version":1}\n');
+  });
   it("never traverses a linked folder", async () => {
     const path = await vault();
     const outside = await vault(); await writeFile(join(outside, "User.md"), "Keep");

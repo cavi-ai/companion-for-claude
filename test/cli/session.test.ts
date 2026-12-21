@@ -7,7 +7,7 @@ import { mcpConfigJson } from "../../src/cli/argv";
 import type { CompletionRequest } from "../../src/providers/types";
 import type { CliArgvInput } from "../../src/cli/backends/types";
 
-class FakeStdin {
+class FakeStdin extends EventEmitter {
   writes: string[] = [];
   ended = false;
   write(chunk: string, cb?: (err?: Error | null) => void): boolean { this.writes.push(chunk); cb?.(null); return true; }
@@ -136,8 +136,9 @@ describe("CliSession", () => {
   it("fails a turn when the process exits mid-stream, with the stderr tail", async () => {
     const { s, children } = session();
     const turn = s.run(req, { onText: () => undefined });
-    children[0]!.stderr.emit("data", Buffer.from("boom: not logged in"));
     children[0]!.emit("exit", 1);
+    children[0]!.stderr.emit("data", Buffer.from("boom: not logged in"));
+    children[0]!.emit("close", 1);
     const r = await turn;
     expect(r.error?.message).toMatch(/exited \(code 1\).*not logged in/);
     expect(s.isClosed()).toBe(true);
@@ -171,6 +172,7 @@ describe("CliSession", () => {
     expect(r.error).toBeUndefined();
     feed(children[0]!, result("late"));
     children[0]!.emit("exit", 0);
+    children[0]!.emit("close", 0);
     await expect(s.run(req, { onText: () => {} })).rejects.toThrow(/closed/);
     expect(children).toHaveLength(1);
   });
@@ -197,7 +199,7 @@ describe("CliSession", () => {
     const { s, children } = session();
     const turn = s.run(req, { onText: () => {} });
     feed(children[0]!, init + text("par"));
-    children[0]!.emit("exit", 0);
+    children[0]!.emit("close", 0);
     const r = await turn;
     expect(r.error?.message).toContain("exited (code 0)");
     expect(s.isClosed()).toBe(true);
@@ -341,18 +343,20 @@ describe("CliSession per-turn (codex, opencode)", () => {
     return { s, children, calls };
   }
 
-  it("spawns a fresh child per run(), the trailing argv is the system-prompt-prefixed message", async () => {
+  it("spawns a fresh child per run(), passes '-' in argv, and writes the system-prompt-prefixed message to stdin", async () => {
     const { s, children, calls } = perTurnSession();
     const turn = s.run(req, { onText: () => undefined });
     expect(children).toHaveLength(1);
-    expect(calls[0]!.argv[calls[0]!.argv.length - 1]).toBe("SYSTEM PROMPT\n\nhello");
+    expect(calls[0]!.argv[calls[0]!.argv.length - 1]).toBe("-");
+    expect(children[0]!.stdin.writes).toEqual(["SYSTEM PROMPT\n\nhello"]);
+    expect(children[0]!.stdin.ended).toBe(true);
     feed(children[0]!, '{"type":"thread.started","thread_id":"th1"}\n{"type":"item.completed","item":{"type":"agent_message","text":"hi"}}\n{"type":"turn.completed","usage":{}}\n');
     const r = await turn;
     expect(r.text).toBe("hi");
     expect(s.sessionId()).toBe("th1");
   });
 
-  it("threads the resume id into the second turn's argv and does not re-prepend the system prompt", async () => {
+  it("threads the resume id into the second turn's argv and writes only the message to stdin", async () => {
     const { s, children, calls } = perTurnSession();
     const first = s.run(req, { onText: () => undefined });
     feed(children[0]!, '{"type":"thread.started","thread_id":"th1"}\n{"type":"turn.completed","usage":{}}\n');
@@ -361,7 +365,9 @@ describe("CliSession per-turn (codex, opencode)", () => {
     expect(children).toHaveLength(2);
     const argv2 = calls[1]!.argv;
     expect(argv2[argv2.indexOf("resume") + 1]).toBe("th1");
-    expect(argv2[argv2.length - 1]).toBe("hello");
+    expect(argv2[argv2.length - 1]).toBe("-");
+    expect(children[1]!.stdin.writes).toEqual(["hello"]);
+    expect(children[1]!.stdin.ended).toBe(true);
     feed(children[1]!, '{"type":"turn.completed","usage":{}}\n');
     await second;
   });
@@ -371,6 +377,7 @@ describe("CliSession per-turn (codex, opencode)", () => {
     const turn = s.run(req, { onText: () => undefined });
     feed(children[0]!, '{"type":"thread.started","thread_id":"th1"}\n{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}\n');
     children[0]!.emit("exit", 0);
+    children[0]!.emit("close", 0);
     const r = await turn;
     expect(r.text).toBe("partial");
     expect(r.error).toBeUndefined();
@@ -382,6 +389,7 @@ describe("CliSession per-turn (codex, opencode)", () => {
     const turn = s.run(req, { onText: () => undefined });
     children[0]!.stderr.emit("data", Buffer.from("boom"));
     children[0]!.emit("exit", 1);
+    children[0]!.emit("close", 1);
     const r = await turn;
     expect(r.error?.message).toMatch(/exited \(code 1\).*boom/);
     expect(s.isClosed()).toBe(false);
@@ -399,13 +407,86 @@ describe("CliSession per-turn (codex, opencode)", () => {
     expect(s.isClosed()).toBe(false);
   });
 
+  it("flushes late NDJSON on close, ignores stale children, and deduplicates tool IDs", async () => {
+    const { s, children } = perTurnSession();
+    const started: string[] = [];
+    const finished: string[] = [];
+    const firstTurn = s.run(req, {
+      onText: () => undefined,
+      onToolStart: (b) => started.push(`${b.id}:${b.name}`),
+      onToolResult: (b) => finished.push(`${b.id}:${b.name}`),
+    });
+    const child1 = children[0]!;
+    feed(
+      child1,
+      '{"type":"thread.started","thread_id":"th1"}\n' +
+        '{"type":"item.started","item":{"id":"dup_1","type":"command_execution","command":"ls"}}\n' +
+        '{"type":"item.started","item":{"id":"dup_1","type":"command_execution","command":"ls -la"}}\n' +
+        '{"type":"item.completed","item":{"id":"dup_1","type":"command_execution","aggregated_output":"ok","exit_code":0}}\n',
+    );
+    // The final line arrives after exit without a newline.
+    child1.emit("exit", 0);
+    feed(child1, '{"type":"item.completed","item":{"type":"agent_message","text":"flushed-on-close"}}');
+    child1.emit("close", 0);
+    const res1 = await firstTurn;
+    expect(res1.text).toBe("flushed-on-close");
+    expect(started).toEqual(["dup_1:shell"]);
+    expect(finished).toEqual(["dup_1:shell"]);
+
+    // Second turn: stale exit from child1 must not abort or corrupt child2
+    const secondTurn = s.run(req, { onText: () => undefined });
+    const child2 = children[1]!;
+    child1.stderr.emit("data", Buffer.from("stale stderr"));
+    child1.emit("exit", 1);
+    child1.emit("close", 1);
+    feed(child2, '{"type":"item.completed","item":{"type":"agent_message","text":"turn2-ok"}}\n');
+    child2.emit("exit", 0);
+    child2.emit("close", 0);
+    const res2 = await secondTurn;
+    expect(res2.text).toBe("turn2-ok");
+    expect(res2.error).toBeUndefined();
+  });
+
   it("resumes immediately when constructed with an initialSessionId, without prepending the system prompt", async () => {
     const { s, children, calls } = perTurnSession({ initialSessionId: "th-existing" });
     const turn = s.run(req, { onText: () => undefined });
     const argv = calls[0]!.argv;
     expect(argv[argv.indexOf("resume") + 1]).toBe("th-existing");
-    expect(argv[argv.length - 1]).toBe("hello");
+    expect(argv[argv.length - 1]).toBe("-");
+    expect(children[0]!.stdin.writes).toEqual(["hello"]);
+    expect(children[0]!.stdin.ended).toBe(true);
     feed(children[0]!, '{"type":"turn.completed","usage":{}}\n');
     await turn;
+  });
+
+  it("settles with an error when writing the per-turn prompt to stdin fails", async () => {
+    const child = new FakeChild();
+    child.stdin.write = (_chunk: string, cb?: (err?: Error | null) => void) => {
+      cb?.(new Error("EPIPE"));
+      return false;
+    };
+    const s = new CliSession({
+      backend: codexBackend,
+      spawnTurn: () => child,
+      argvTemplate,
+      systemPromptText: "SYSTEM PROMPT",
+    });
+    const r = await s.run(req, { onText: () => undefined });
+    expect(r.error?.message).toMatch(/Could not write to Codex: EPIPE/);
+    expect(() => child.stdin.emit("error", new Error("EPIPE"))).not.toThrow();
+  });
+
+  it("interrupt during drain settles the turn as aborted without waiting for close", async () => {
+    const { s, children } = perTurnSession();
+    const turn = s.run(req, { onText: () => undefined });
+    feed(children[0]!, '{"type":"thread.started","thread_id":"th1"}\n{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}\n');
+    children[0]!.emit("exit", 0);
+    // draining now — interrupt must resolve the turn immediately
+    s.interrupt();
+    const r = await turn;
+    expect(r.aborted).toBe(true);
+    expect(r.text).toBe("partial");
+    // late close after drain was cancelled — must not throw or re-settle
+    children[0]!.emit("close", 0);
   });
 });

@@ -241,7 +241,12 @@ describe("buildMcpBridge", () => {
       refreshConnection: vi.fn(async () => undefined),
     };
     const host = {
-      app: { app: true },
+      app: {
+        app: true,
+        workspace: { getActiveViewOfType: vi.fn(() => null) },
+        vault: { cachedRead: vi.fn(async () => "# Last note body") },
+      },
+      lastMarkdownFile: new TFile("Notes/Last.md", "", 1),
       manifest: { version: "9.9.9" },
       settings: { s: 1, mcpAllowWrites: true },
       saveSettings: m.saveSettings,
@@ -322,6 +327,7 @@ describe("buildMcpBridge", () => {
     expect(tools.call).toHaveBeenCalledWith("note_read", { path: "p" });
     expect(substrate.memoryPath()).toBe("Claude/memory.md");
     expect(m.memoryNotePath).toHaveBeenCalledTimes(1);
+    expect(await substrate.activeNote?.()).toEqual({ path: "Notes/Last.md", excerpt: "# Last note body" });
     expect(vaultResourceProvider).toHaveBeenCalledWith(host.app);
     expect(composeResourceProviders).toHaveBeenCalledWith("substrate", "vault");
     const promptsFn = vi.mocked(catalogPromptProvider).mock.calls[0]![0];
