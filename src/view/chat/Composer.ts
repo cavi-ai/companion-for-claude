@@ -473,13 +473,27 @@ export class Composer {
     const modelWrap = this.controlsEl.createDiv({ cls: "cc-ctl cc-ctl-model" });
     const select = modelWrap.createEl("select", { cls: "cc-ctl-select", attr: { "aria-label": "Model" } });
     this.modelCatalog?.dispose();
-    const catalog = new ModelCatalogSource(this.plugin, () => this.controls.model, Platform.isMobile, this.plugin.claudeModels());
+    const claudeModels = this.plugin.claudeModels();
+    const catalog = new ModelCatalogSource(this.plugin, () => this.controls.model, Platform.isMobile, claudeModels);
     this.modelCatalog = catalog;
-    reconcileModelOptions(select, catalog.snapshot(), catalog.selected());
-    select.addEventListener("change", () => void this.deps.onModelSelect(select.value));
-    void catalog.refresh(groups => {
+    const updateOptions = (groups = catalog.snapshot()) => {
       if (this.modelCatalog === catalog && select.isConnected !== false) reconcileModelOptions(select, groups, catalog.selected());
+    };
+    reconcileModelOptions(select, catalog.snapshot(), catalog.selected());
+    void catalog.refresh(updateOptions);
+
+    const refreshClaudeOptions = () => {
+      const refresh = claudeModels.refresh();
+      updateOptions();
+      void refresh.then(changed => {
+        if (changed) updateOptions();
+      });
+    };
+    select.addEventListener("pointerdown", refreshClaudeOptions);
+    select.addEventListener("keydown", ({ key }) => {
+      if ([" ", "Enter", "ArrowUp", "ArrowDown", "F4"].includes(key)) refreshClaudeOptions();
     });
+    select.addEventListener("change", () => void this.deps.onModelSelect(select.value));
 
     // Reasoning indicator: lit when the current backend thinks before
     // answering (Claude thinking on, or a local model with thinking metadata).

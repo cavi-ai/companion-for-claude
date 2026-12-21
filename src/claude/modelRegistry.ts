@@ -48,11 +48,11 @@ export class ClaudeModelRegistry {
       const changed = identity !== this.loadedFor || !sameModels(this.current, next);
       this.current = next;
       this.loadedFor = identity;
+      this.loadedAt = Date.now();
       return changed;
     } catch {
       return false;
     } finally {
-      if (this.loadedFor === identity) this.loadedAt = Date.now();
       if (this.inflight?.identity === identity) this.inflight = null;
     }
   }

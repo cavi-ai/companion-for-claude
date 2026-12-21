@@ -7,6 +7,7 @@ import { DEFAULT_SETTINGS, type PluginSettings } from "../../src/types";
 import type ClaudeCompanionPlugin from "../../src/main";
 import type { ChatCapabilities } from "../../src/providers/router";
 import { defaultChatControls } from "../../src/claude/chatControls";
+import { ClaudeModelRegistry } from "../../src/claude/modelRegistry";
 import { conversationFakes } from "../fakes/conversations";
 import { curatedModels } from "../fakes/curatedModels";
 
@@ -65,8 +66,9 @@ function pluginStub(settings: Partial<PluginSettings>, caps: ChatCapabilities, c
 }
 
 /** Render the composer controls row (model switcher, mode control, tune button) via the real renderControls(). */
-function renderedControls(settings: Partial<PluginSettings>) {
+function renderedControls(settings: Partial<PluginSettings>, registry?: ClaudeModelRegistry) {
   const plugin = pluginStub(settings, API, false);
+  if (registry) plugin.claudeModels = () => registry;
   const view = new ChatView(new WorkspaceLeaf(new App()), plugin);
   const seam = view as unknown as { controls: unknown; controlsEl: HTMLElement; renderControls(): void };
   seam.controls = defaultChatControls(DEFAULT_SETTINGS.model);
@@ -275,6 +277,32 @@ describe("ChatView composer control order", () => {
     expect(modelIdx).toBe(0);
     expect(reasoningIdx).toBeGreaterThan(modelIdx);
     expect(modeIdx).toBeGreaterThan(reasoningIdx);
+  });
+});
+
+describe("ChatView composer model discovery", () => {
+  it.each([{ type: "pointerdown" }, { type: "keydown", key: " " }])("refreshes the mounted select on $type", async event => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const fetch = vi.fn(async () => ({ data: [{ type: "model", id: "claude-first-test-model" }] }));
+      const registry = new ClaudeModelRegistry({ identity: () => "test-credential", fetch });
+      const { controlsEl } = renderedControls({ chatBackend: "claude" }, registry);
+      const select = controlsEl.querySelector("select")!;
+      const options = () => select.querySelectorAll("option").map(option => option.getAttribute("value"));
+      await vi.waitFor(() => expect(options()).toContain("claude:claude-first-test-model"));
+      const selected = select.value;
+
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      fetch.mockResolvedValue({ data: [{ type: "model", id: "claude-next-test-model" }] });
+      select.dispatchEvent(event);
+
+      await vi.waitFor(() => expect(options()).toContain("claude:claude-next-test-model"));
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(controlsEl.querySelector("select")).toBe(select);
+      expect(select.value).toBe(selected);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
