@@ -1,6 +1,136 @@
 import { expect, test } from "./fixtures";
+import type { ActivityStore } from "../src/activity/store";
 
 const LONG = "p-e-wheretic reverse engineering a very long clipped article title";
+
+test("the mobile Inbox spaces its actions and keeps Activity readable inside the sidebar", async ({ rig }, testInfo) => {
+  const { page } = await rig.reset({
+    settingsOverride: { sourceCaptureEnabled: true, sourceEnrichOnCreate: false, sourceCaptureConsent: "allow" },
+    extraFiles: {
+      "Library/Filed clip.md": "---\ntitle: Filed clip\ntype: article\nsource_enriched: true\n---\nBody.\n",
+    },
+  });
+  await page.setViewportSize({ width: 393, height: 852 });
+  await page.evaluate(async () => {
+    document.body.classList.add("is-mobile", "is-phone");
+    const sidebar = document.querySelector<HTMLElement>(".workspace-split.mod-right-split")!;
+    for (const [name, value] of Object.entries({
+      display: "flex", position: "fixed", inset: "0 0 0 63px", width: "calc(100vw - 63px)", "min-width": "0", "z-index": "100", overflow: "hidden",
+    })) sidebar.style.setProperty(name, value, "important");
+    const { app } = window as unknown as { app: {
+      commands: { executeCommandById(id: string): Promise<void> };
+      plugins: { plugins: Record<string, { activity: ActivityStore }> };
+    } };
+    await app.commands.executeCommandById("claude-companion:open-source-inbox");
+    const store = app.plugins.plugins["claude-companion"]!.activity;
+    store.start({ kind: "vault-task", title: "Organizing a collection of research clippings from the Source Inbox", total: 8 });
+  });
+
+  const inbox = page.locator(".cc-inbox-view:visible").first();
+  const setup = inbox.getByRole("button", { name: "Set up Web Clipper" });
+  const themes = inbox.getByRole("button", { name: "Find research themes…" });
+  await expect(setup).toBeVisible();
+  await expect(themes).toBeVisible();
+  const spacing = await inbox.evaluate((pane) => {
+    const box = (selector: string) => pane.querySelector(selector)!.getBoundingClientRect();
+    return box(".cc-inbox-themes-run").top - box(".cc-inbox-clipper-setup").bottom;
+  });
+  expect.soft(spacing).toBeGreaterThanOrEqual(8);
+
+  const activity = inbox.getByRole("button", { name: /^Activity: 1 task/ });
+  const trigger = await activity.evaluate((button) => {
+    const box = (selector: string) => button.querySelector(selector)!.getBoundingClientRect();
+    const icon = box(".cc-activity-indicator-icon");
+    const label = box(".cc-activity-indicator-title");
+    const count = box(".cc-activity-indicator-count");
+    const center = ({ top, height }: DOMRect) => top + height / 2;
+    return { height: button.getBoundingClientRect().height, iconGap: label.left - icon.right, countGap: count.left - label.right,
+      iconOffset: Math.abs(center(label) - center(icon)), countOffset: Math.abs(center(label) - center(count)) };
+  });
+  expect.soft(trigger.height).toBeGreaterThanOrEqual(44);
+  expect.soft(trigger.iconGap).toBeGreaterThanOrEqual(4);
+  expect.soft(trigger.iconGap).toBeLessThanOrEqual(12);
+  expect.soft(trigger.countGap).toBeGreaterThanOrEqual(4);
+  expect.soft(trigger.countGap).toBeLessThanOrEqual(12);
+  expect.soft(trigger.iconOffset).toBeLessThan(2);
+  expect.soft(trigger.countOffset).toBeLessThan(2);
+  const options = inbox.getByRole("button", { name: "Quick options for Source Inbox" });
+  expect.soft(await options.evaluate((button) => {
+    const sidebar = button.closest(".workspace-split.mod-right-split")!.getBoundingClientRect();
+    return sidebar.right - button.getBoundingClientRect().right;
+  })).toBeGreaterThanOrEqual(8);
+
+  await activity.click();
+  const drawer = inbox.getByRole("region", { name: "Companion activity details" });
+  const close = drawer.getByRole("button", { name: "Close activity" });
+  const summary = drawer.locator(".cc-activity-summary");
+  await expect(summary).toHaveText("Organizing a collection of research clippings from the Source Inbox");
+  await page.screenshot({ path: testInfo.outputPath("source-inbox-activity.png") });
+  for (const width of [393, 320]) {
+    await page.setViewportSize({ width, height: 852 });
+    await expect.poll(async () => {
+      return drawer.evaluate((panel) => {
+        const pane = panel.closest(".cc-inbox-view")!;
+        const sidebar = pane.closest(".workspace-split.mod-right-split")!.getBoundingClientRect();
+        const frame = pane.getBoundingClientRect();
+        const box = panel.getBoundingClientRect();
+        const header = pane.querySelector(".cc-companion-chrome")!.getBoundingClientRect();
+        const button = panel.querySelector(".cc-pane-popover-close")!.getBoundingClientRect();
+        return {
+          inside: box.left >= Math.max(frame.left, sidebar.left) + 6 && box.right <= Math.min(frame.right, sidebar.right) - 6,
+          belowHeader: box.top >= header.bottom,
+          touchSize: button.height >= 44,
+        };
+      });
+    }).toEqual({ inside: true, belowHeader: true, touchSize: true });
+  }
+  await summary.click();
+  await expect(drawer.locator(".cc-activity-state")).toHaveText("0% complete");
+  await close.click();
+  await expect(activity).toBeFocused();
+});
+
+test("keyboard dismissal of the final Inbox activity keeps focus after refresh", async ({ rig }) => {
+  const { page } = await rig.reset({
+    settingsOverride: { sourceCaptureEnabled: true, sourceEnrichOnCreate: false, sourceCaptureConsent: "allow" },
+    extraFiles: { "Clippings/Pending clip.md": "---\nsource: https://example.com/article\n---\nBody.\n" },
+  });
+  const batchId = "source-enrichment:inbox-batch";
+  await page.evaluate(async (id) => {
+    const { app } = window as unknown as { app: {
+      commands: { executeCommandById(id: string): Promise<void> };
+      plugins: { plugins: Record<string, { activity: ActivityStore }> };
+    } };
+    const store = app.plugins.plugins["claude-companion"]!.activity;
+    store.start({ id, kind: "source-enrichment", title: "Enrich Inbox", total: 1 });
+    await app.commands.executeCommandById("claude-companion:open-source-inbox");
+  }, batchId);
+
+  const inbox = page.locator(".cc-inbox-view:visible").first();
+  const enrichAll = inbox.getByRole("button", { name: "Enrich all", exact: true });
+  await expect(enrichAll).toBeDisabled();
+  await page.evaluate((id) => {
+    const { app } = window as unknown as { app: { plugins: { plugins: Record<string, { activity: ActivityStore }> } } };
+    app.plugins.plugins["claude-companion"]!.activity.fail(id, { failed: 1 });
+  }, batchId);
+  await expect(enrichAll).toBeEnabled();
+
+  const activity = inbox.getByRole("button", { name: /^Activity: 1 task/ });
+  await activity.focus();
+  await page.keyboard.press("Enter");
+  const drawer = inbox.getByRole("region", { name: "Companion activity details" });
+  await drawer.locator(".cc-activity-summary").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  const dismiss = drawer.getByRole("button", { name: "Dismiss Enrich Inbox activity" });
+  await expect(dismiss).toBeFocused();
+  const count = await inbox.locator(".cc-inbox-count").elementHandle();
+  await page.keyboard.press("Enter");
+
+  await expect(activity).toHaveCount(0);
+  await expect.poll(() => count.evaluate(element => element.isConnected)).toBe(false);
+  await expect(inbox.getByRole("button", { name: "Quick options for Source Inbox" })).toBeFocused();
+});
 
 test("the Inbox enrichment rows keep their own fills and fit a phone-width sidebar", async ({ rig }) => {
   const { page } = await rig.reset({

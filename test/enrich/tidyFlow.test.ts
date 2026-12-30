@@ -163,10 +163,11 @@ describe("Tidy request to reviewed write", () => {
     choose(picker, "Tidy");
     await review();
     const reviewModal = getLastOpenedModal()!;
+    const readsAtDispose = readSpy.mock.calls.length;
     r.flows.dispose();
     expect(reviewModal.closed).toBe(true);
     await pending;
-    expect(readSpy.mock.calls.map(([file]) => file.path)).not.toContain("Second.md");
+    expect(readSpy.mock.calls.slice(readsAtDispose).map(([file]) => file.path)).not.toContain("Second.md");
     expect(r.router.anthropic.stream).toHaveBeenCalledTimes(1);
     expect(await r.app.vault.read(r.file)).toContain("teh plants");
     expect(await r.app.vault.read(second)).toContain("teh plants");

@@ -290,7 +290,7 @@ This is the security-sensitive part of the plugin, and it's deliberately narrow:
   session receives its own ephemeral port and token, so its approval callback,
   agent mode, and Plan Mode cannot be rebound by another conversation.
 
-Reporting policy and boundaries: [`SECURITY.md`](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/SECURITY.md).
+Reporting policy and boundaries: [`SECURITY.md`](https://github.com/cavi-ai/claude-obsidian/blob/bcfeb3aa66bc3741cd7f31a268457accc7dabf5f/SECURITY.md).
 
 ## Troubleshooting
 

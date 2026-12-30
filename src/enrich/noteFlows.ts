@@ -31,6 +31,9 @@ import { frontmatterBlock, stripFrontmatter } from "../markdown/frontmatter";
 import { saveEditedNote } from "../view/saveEditedNote";
 import { errorMessage, isRecord } from "../records";
 import { renderSourceMarkdown, YamlPropertiesDocument } from "../sources/sourceMarkdown";
+import { reviewDuplicates } from "../sources/duplicateReview";
+import type { DuplicateGroup } from "../sources/duplicates";
+import { DuplicateReviewModal } from "../view/DuplicateReviewModal";
 import { LINT_SYSTEM, buildLintUser, lintMaxTokens, parseLintResponse } from "./noteEnrich";
 import { TIDY_HASH_KEY, TIDY_STEPS, TIDY_STEPS_KEY, planTidy, tidyBodyHash, type TidyStep } from "./tidyMarker";
 
@@ -323,18 +326,22 @@ export class NoteFlows {
    */
   async enrichFolderFlow(folder: TFolder): Promise<void> {
     if (this.disposed) return;
-    const files: TFile[] = [];
+    const found: TFile[] = [];
     const walk = (f: TFolder): void => {
       for (const child of f.children) {
-        if (child instanceof TFile && child.extension === "md") files.push(child);
+        if (child instanceof TFile && child.extension === "md") found.push(child);
         else if (child instanceof TFolder) walk(child);
       }
     };
     walk(folder);
-    if (files.length === 0) {
+    if (found.length === 0) {
       new Notice(`No notes found in ${folder.path}/.`);
       return;
     }
+    const files = await reviewDuplicates(this.app, found, (groups) =>
+      this.choose<DuplicateGroup[]>((resolve) => new DuplicateReviewModal(this.app, groups, resolve)),
+    );
+    if (this.disposed || files.length === 0) return;
     const options = await this.choose<EnrichOptions>((resolve) =>
       new EnrichOptionsModal(this.app, files.length, resolve, this.settings.tidyAutoApply),
     );

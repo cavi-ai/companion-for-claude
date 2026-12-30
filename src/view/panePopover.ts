@@ -9,6 +9,7 @@ export interface PanePopoverGeometry {
   composerTop: number;
   viewportWidth: number;
   viewportHeight: number;
+  minimumHeight?: number;
 }
 
 /** Keep secondary surfaces in the space between the pane's chrome and composer. */
@@ -20,13 +21,13 @@ export function panePopoverBounds(input: PanePopoverGeometry): { left: number; t
   const preferredTop = Math.max(input.pane.top + 8, input.anchor.bottom + 4, input.headerBottom + 4, input.feedbackBottom + 4);
   const bottom = Math.min(input.pane.bottom - 8, input.composerTop - 8, input.viewportHeight - 8);
   // Retain the Close control if the viewport cannot fit the full surface.
-  const top = Math.min(preferredTop, Math.max(input.pane.top + 8, bottom - 44));
+  const top = Math.min(preferredTop, Math.max(input.pane.top + 8, bottom - (input.minimumHeight ?? 44)));
   return { left, top, width, maxHeight: Math.max(0, bottom - top) };
 }
 
 export function companionPane(anchor: HTMLElement): HTMLElement {
   return anchor.closest<HTMLElement>(".cc-chat-root") ?? anchor.closest<HTMLElement>(".cc-root")
-    ?? popoverDocument(anchor).body;
+    ?? anchor.closest<HTMLElement>(".cc-companion-pane") ?? popoverDocument(anchor).body;
 }
 
 function popoverDocument(anchor: HTMLElement): Document {
@@ -75,11 +76,40 @@ export class PanePopover {
   }
 
   private header(): HTMLElement | null {
-    return this.owner.querySelector<HTMLElement>(".cc-header") ?? this.owner.querySelector<HTMLElement>(".cc-companion-chrome");
+    return this.options.anchor.closest<HTMLElement>(".cc-desk-header")
+      ?? this.owner.querySelector<HTMLElement>(".cc-header") ?? this.owner.querySelector<HTMLElement>(".cc-companion-chrome");
   }
 
   private composer(): HTMLElement | null {
     return this.owner.querySelector<HTMLElement>(".cc-composer");
+  }
+
+  private visiblePane({ left, right, top, bottom }: Bounds): Bounds {
+    for (let ancestor = this.owner.parentElement; ancestor && ancestor !== this.doc.body; ancestor = ancestor.parentElement) {
+      const style = this.win.getComputedStyle?.(ancestor);
+      if (!style || (style.overflowX === "visible" && style.overflowY === "visible")) continue;
+      const rect = ancestor.getBoundingClientRect();
+      if (style.overflowX !== "visible") {
+        const edge = rect.left + (ancestor.clientLeft || 0);
+        left = Math.max(left, edge);
+        right = Math.min(right, edge + ancestor.clientWidth);
+      }
+      if (style.overflowY !== "visible") {
+        const edge = rect.top + (ancestor.clientTop || 0);
+        top = Math.max(top, edge);
+        bottom = Math.min(bottom, edge + ancestor.clientHeight);
+      }
+    }
+    return { left, right, top, bottom };
+  }
+
+  private minimumHeight(panel: HTMLElement): number {
+    const header = panel.querySelector<HTMLElement>(".cc-pane-popover-header");
+    if (!header) return 44;
+    const css = this.win.getComputedStyle?.(panel);
+    const edges = [css?.paddingTop, css?.paddingBottom, css?.borderTopWidth, css?.borderBottomWidth];
+    const paddingAndBorder = edges.reduce((height, edge) => height + (Number.parseFloat(edge ?? "0") || 0), 0);
+    return Math.max(44, header.getBoundingClientRect().height + paddingAndBorder);
   }
 
   readonly reposition = (): void => {
@@ -87,15 +117,16 @@ export class PanePopover {
     const { anchor, panel } = this.options;
     const viewportWidth = this.win.innerWidth || 1024;
     const viewportHeight = this.win.innerHeight || 768;
-    const pane = this.owner === this.doc.body ? { left: 0, top: 0, right: viewportWidth, bottom: viewportHeight } : this.owner.getBoundingClientRect();
+    const bodyOwned = this.owner === this.doc.body;
+    const pane = bodyOwned ? { left: 0, top: 0, right: viewportWidth, bottom: viewportHeight } : this.owner.getBoundingClientRect();
     const bounds = panePopoverBounds({
-      pane, anchor: anchor.getBoundingClientRect(),
+      pane: bodyOwned ? pane : this.visiblePane(pane), anchor: anchor.getBoundingClientRect(),
       headerBottom: this.header()?.getBoundingClientRect().bottom ?? 0,
       feedbackBottom: this.owner.querySelector<HTMLElement>(".cc-feedback-host")?.getBoundingClientRect().bottom ?? 0,
       composerTop: this.composer()?.getBoundingClientRect().top ?? pane.bottom,
       viewportWidth, viewportHeight,
+      minimumHeight: this.minimumHeight(panel),
     });
-    const bodyOwned = this.owner === this.doc.body;
     const styles = {
       position: bodyOwned ? "fixed" : "absolute",
       left: `${bounds.left - (bodyOwned ? 0 : pane.left + (this.owner.clientLeft || 0) - (this.owner.scrollLeft || 0))}px`,

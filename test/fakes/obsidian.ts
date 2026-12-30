@@ -96,6 +96,8 @@ class FakeVault extends FakeEventSource {
   frontmatters = new Map<string, Record<string, unknown>>();
   /** path -> inline tags with offsets (tag without #) */
   inlineTags = new Map<string, Array<{ tag: string; start: number; end: number }>>();
+  /** Paths moved to trash through FakeFileManager.trashFile. */
+  trashed: string[] = [];
 
   getName(): string {
     return "Test Vault";
@@ -179,6 +181,12 @@ class FakeVault extends FakeEventSource {
     return Promise.resolve(next);
   }
 
+  /** Test helper used by FakeFileManager.trashFile. */
+  _trashFile(file: TFile): void {
+    this.files.delete(file.path);
+    this.trashed.push(file.path);
+  }
+
   /** Test helper used by FakeFileManager.renameFile. */
   _moveFile(file: TFile, newPath: string): void {
     this.files.delete(file.path);
@@ -236,6 +244,11 @@ class FakeFileManager {
   renameFile(file: TFile, newPath: string): Promise<void> {
     const p = normalizePath(newPath);
     this.vault._moveFile(file, p);
+    return Promise.resolve();
+  }
+
+  trashFile(file: TFile): Promise<void> {
+    this.vault._trashFile(file);
     return Promise.resolve();
   }
 
@@ -605,6 +618,7 @@ export class ButtonComponent extends BaseComponent {
   setButtonText(text: string): this { this.buttonEl.setText(text); return this; }
   setCta(): this { this.buttonEl.addClass("mod-cta"); return this; }
   setWarning(): this { this.buttonEl.addClass("mod-warning"); return this; }
+  setDestructive(): this { this.buttonEl.addClass("mod-destructive"); return this; }
   setIcon(icon: string): this { this.buttonEl.attributes.set("data-icon", icon); return this; }
   override setTooltip(tooltip: string): this { this.buttonEl.attributes.set("aria-label", tooltip); return this; }
   onClick(cb: () => void): this { this.clickCb = cb; this.buttonEl.addEventListener("click", () => cb()); return this; }

@@ -706,14 +706,16 @@ describe("NoteFlows modal disposal and folder-loop dispose guard", () => {
     const c = app.vault.seed("Notes/c.md", "Body C.");
     ui.options = { ...OPTIONS, lint: true };
     const visited: string[] = [];
+    let readsAtDispose = -1;
     vi.spyOn(flows, "enrichNoteFlow").mockImplementation(async (file) => {
       visited.push(file.path);
+      readsAtDispose = readSpy.mock.calls.length;
       flows.dispose();
     });
     const readSpy = vi.spyOn(app.vault, "cachedRead");
     await flows.enrichFolderFlow(Object.assign(new TFolder("Notes"), { children: [a, b, c] }));
     expect(visited).toEqual(["Notes/a.md"]);
-    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(readSpy).toHaveBeenCalledTimes(readsAtDispose);
     expect(getNoticeMessages()).toEqual([]);
   });
 

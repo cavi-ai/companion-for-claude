@@ -196,7 +196,9 @@ describe("folder tagging in a batch", () => {
   const folder = (children: unknown[]): TFolder => Object.assign(new TFolder(), { path: "Notes", children }) as TFolder;
 
   async function tidyFolder(plugin: ClaudeCompanionPlugin, target: TFolder, options: typeof OPTIONS): Promise<void> {
+    const before = getLastOpenedModal();
     const running = plugin.noteFlows().enrichFolderFlow(target);
+    await vi.waitFor(() => expect(getLastOpenedModal()).not.toBe(before));
     const picker = getLastOpenedModal()!.contentEl as unknown as FakeElement;
     const wanted = [options.rename, options.frontmatter, options.links, options.lint, options.autoApply];
     picker.querySelectorAll('[role="switch"]').forEach((el, index) => {

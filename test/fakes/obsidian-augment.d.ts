@@ -17,6 +17,7 @@ declare module "obsidian" {
   interface Vault {
     seed(path: string, content: string, opts?: Parameters<Fake.App["vault"]["seed"]>[2]): TFile;
     frontmatters: Fake.App["vault"]["frontmatters"];
+    trashed: Fake.App["vault"]["trashed"];
   }
   interface TFile {
     _content: string;

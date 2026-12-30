@@ -255,6 +255,26 @@ describe("mountActivityIndicator", () => {
     expect(fakeDocument.activeElement).toBe(options);
   });
 
+  it("returns focus to the Inbox Options button when the last record is dismissed", () => {
+    const inbox = new FakeElement();
+    inbox.addClass("cc-companion-pane");
+    const controls = inbox.createDiv({ cls: "cc-companion-chrome-controls" });
+    const root = controls.createDiv({ cls: "cc-companion-chrome-activity" });
+    const options = controls.createEl("button", { cls: "cc-companion-quick-options" });
+    const store = new ActivityStore();
+    mountActivityIndicator(root as never, { store, runRecovery: vi.fn(), dismiss: (id) => store.dismiss(id) });
+    const id = store.start({ kind: "vault-task", title: "Organizing clippings" });
+    store.fail(id, { failed: 1 });
+
+    element(root, ".cc-activity-indicator").dispatchEvent({ type: "click" });
+    const dismiss = element(inbox, ".cc-activity-dismiss");
+    dismiss.focus();
+    dismiss.dispatchEvent({ type: "click" });
+
+    expect(inbox.querySelector(".cc-activity-drawer")).toBeNull();
+    expect(fakeDocument.activeElement).toBe(options);
+  });
+
   it("preserves unrelated focus when the last activity disappears", () => {
     const root = new FakeElement(); root.addClass("cc-root"); root.addClass("cc-chat-root");
     root.createEl("textarea", { cls: "cc-input" }); const other = new FakeElement("button"); const store = new ActivityStore();

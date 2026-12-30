@@ -52,6 +52,7 @@ const TYPED_LIST_LIMIT = 10;
  * Built touch-first — on a phone this is the home base.
  */
 export class InboxView extends ItemView {
+  private inboxContent: HTMLElement | null = null;
   private disposeChrome: ((remove?: boolean) => void) | null = null;
   private disposeActivity: (() => void) | null = null;
   private enriching = new Set<string>();
@@ -115,6 +116,7 @@ export class InboxView extends ItemView {
   override async onClose(): Promise<void> {
     this.disposeChrome?.(false);
     this.disposeChrome = null;
+    this.inboxContent = null;
     this.disposeActivity?.();
     this.disposeActivity = null;
     this.refresh.dispose();
@@ -163,13 +165,16 @@ export class InboxView extends ItemView {
   async render(): Promise<void> {
     const generation = this.refresh.nextGeneration();
     if (!this.refresh.isCurrent(generation)) return;
-    const root = this.contentEl;
-    this.disposeChrome?.();
-    this.disposeChrome = null;
+    if (!this.inboxContent) {
+      const pane = this.contentEl;
+      pane.empty();
+      pane.addClass("cc-inbox-view");
+      this.disposeChrome = renderCompanionChrome(pane, "inbox", "Source Inbox", this.plugin.shell().companionChrome());
+      this.inboxContent = pane.createDiv();
+    }
+    const root = this.inboxContent;
     root.empty();
     this.enrichmentStatusEls.clear();
-    root.addClass("cc-inbox-view");
-    this.disposeChrome = renderCompanionChrome(root, "inbox", "Source Inbox", this.plugin.shell().companionChrome());
     root.createDiv({ cls: "cc-eyebrow", text: "SOURCE INBOX" });
     this.renderProposedEdits(root);
 

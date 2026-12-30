@@ -16,7 +16,7 @@ into a draft or interactive artifact, and review edits before they change your n
 · [Read the guides](#guides)
 
 Install the plugin from the store link above. To build or contribute, start
-with [CONTRIBUTING.md](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/CONTRIBUTING.md) and the [plugin source](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/obsidian-plugin).
+with [CONTRIBUTING.md](https://github.com/cavi-ai/claude-obsidian/blob/bcfeb3aa66bc3741cd7f31a268457accc7dabf5f/CONTRIBUTING.md) and the [plugin source](https://github.com/cavi-ai/claude-obsidian/blob/bcfeb3aa66bc3741cd7f31a268457accc7dabf5f/obsidian-plugin).
 The public release repository is
 [companion-for-claude](https://github.com/cavi-ai/companion-for-claude).
 
@@ -146,7 +146,7 @@ returns as stopped work with a **Retry** action.
 
 This repository contains two related products with separate jobs:
 
-- [`obsidian-plugin/`](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/obsidian-plugin) is **Companion for Claude**, the
+- [`obsidian-plugin/`](https://github.com/cavi-ai/claude-obsidian/blob/bcfeb3aa66bc3741cd7f31a268457accc7dabf5f/obsidian-plugin) is **Companion for Claude**, the
   Obsidian community plugin described on this page.
 - [`agent-plugin/`](https://github.com/cavi-ai/obsidian-agent) is the pinned
   **obsidian-agent** project: portable workflows for Claude, Codex, Gemini,
@@ -187,14 +187,14 @@ for development and test commands.
 
 ## Open source
 
-[Contributing](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/CONTRIBUTING.md) · [Security](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/SECURITY.md) ·
-[Code of conduct](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/CODE_OF_CONDUCT.md) · [Attribution](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/NOTICE) · [MIT license](LICENSE)
+[Contributing](https://github.com/cavi-ai/claude-obsidian/blob/bcfeb3aa66bc3741cd7f31a268457accc7dabf5f/CONTRIBUTING.md) · [Security](https://github.com/cavi-ai/claude-obsidian/blob/bcfeb3aa66bc3741cd7f31a268457accc7dabf5f/SECURITY.md) ·
+[Code of conduct](https://github.com/cavi-ai/claude-obsidian/blob/bcfeb3aa66bc3741cd7f31a268457accc7dabf5f/CODE_OF_CONDUCT.md) · [Attribution](https://github.com/cavi-ai/claude-obsidian/blob/bcfeb3aa66bc3741cd7f31a268457accc7dabf5f/NOTICE) · [MIT license](LICENSE)
 
 The interface aesthetic is an original reformulation inspired by Thariq
 Shihipar's [“unreasonable effectiveness of HTML”](https://github.com/ThariqS/html-effectiveness)
 gallery. Steph Ango's [Obsidian Skills](https://github.com/kepano/obsidian-skills)
 serve as format references for Obsidian-native output. Both upstream projects
-are pinned, unmodified submodules with full attribution in [`NOTICE`](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/NOTICE).
+are pinned, unmodified submodules with full attribution in [`NOTICE`](https://github.com/cavi-ai/claude-obsidian/blob/bcfeb3aa66bc3741cd7f31a268457accc7dabf5f/NOTICE).
 
 ## What leaves your machine
 
@@ -278,5 +278,5 @@ To install a development build, copy `main.js`, `manifest.json`, and
 **Companion for Claude** in Community plugins. `pnpm run dev` watches and
 rebuilds `main.js` for active development.
 
-See [`CONTRIBUTING.md`](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/CONTRIBUTING.md) for the full gate and release
+See [`CONTRIBUTING.md`](https://github.com/cavi-ai/claude-obsidian/blob/bcfeb3aa66bc3741cd7f31a268457accc7dabf5f/CONTRIBUTING.md) for the full gate and release
 workflow.

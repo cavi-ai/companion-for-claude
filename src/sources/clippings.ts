@@ -45,6 +45,7 @@ import {
   type OrganizeMove,
 } from "./organize";
 import { applyOrganizeMoves } from "./organizeApply";
+import { reviewDuplicates } from "./duplicateReview";
 import { isSourceEnriched } from "./watcher";
 
 export interface ClippingsDeps {
@@ -115,10 +116,10 @@ export class ClippingsController {
     const settings = this.deps.settings();
     const inbox = settings.sourceInboxFolder.replace(/\/+$/, "");
     const base = settings.clipOrganizedFolder.replace(/\/+$/, "");
-    const files = this.app.vault
+    const found = this.app.vault
       .getMarkdownFiles()
       .filter((f) => inbox && f.path.startsWith(`${inbox}/`) && !(base && (f.path === base || f.path.startsWith(`${base}/`))));
-    if (files.length === 0) {
+    if (found.length === 0) {
       new Notice(`No clippings found in ${inbox}/.`);
       return;
     }
@@ -126,6 +127,8 @@ export class ClippingsController {
     this.organizingClippings = true;
     let pending: ReturnType<typeof beginActivity> | undefined;
     try {
+      const files = await reviewDuplicates(this.app, found);
+      if (files.length === 0) return;
       pending = beginActivity(this.deps.activity(), `Organizing ${files.length} clipping${files.length === 1 ? "" : "s"}…`, "vault-task", "clippings:organize");
       const candidates: OrganizeCandidate[] = [];
       const titles = new Map<string, string>();
@@ -229,11 +232,13 @@ export class ClippingsController {
    * then execute the accepted subset.
    */
   async organizeFolder(folder: TFolder): Promise<void> {
-    const files = folder.children.filter((c): c is TFile => c instanceof TFile && c.extension === "md");
-    if (files.length === 0) {
+    const direct = folder.children.filter((c): c is TFile => c instanceof TFile && c.extension === "md");
+    if (direct.length === 0) {
       new Notice(`No notes directly in ${folder.path}/.`);
       return;
     }
+    const files = await reviewDuplicates(this.app, direct);
+    if (files.length === 0) return;
     const progress = beginActivity(this.deps.activity(), `Proposing a layout for ${files.length} note${files.length === 1 ? "" : "s"}…`);
     try {
       const candidates: OrganizeCandidate[] = [];

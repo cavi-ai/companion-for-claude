@@ -1,5 +1,5 @@
 import { setIcon } from "obsidian";
-import { PanePopover } from "./panePopover";
+import { companionPane, PanePopover } from "./panePopover";
 import type { ActivityRecord, ActivitySnapshot } from "../activity/store";
 import type { ActivityStore } from "../activity/store";
 
@@ -169,9 +169,10 @@ export function mountActivityIndicator(
     if (!dominant) {
       const focused = root.ownerDocument.activeElement;
       const restoreFocus = focused && (host.contains(focused) || drawer?.contains(focused));
-      const pane = root.closest<HTMLElement>(".cc-chat-root") ?? root.closest<HTMLElement>(".cc-root") ?? root;
       close(); indicator?.remove(); indicator = null; host.empty();
       if (restoreFocus) {
+        const owner = companionPane(root);
+        const pane = owner === root.ownerDocument.body ? root : owner;
         const candidates = [".cc-input", ".cc-companion-quick-options", ".cc-model", ".cc-sessions-btn", "input", "textarea", "select", "button"]
           .flatMap(selector => [...pane.querySelectorAll<HTMLElement>(selector)]);
         const target = candidates.find(control => control.isConnected !== false

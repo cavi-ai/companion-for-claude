@@ -33,6 +33,7 @@ export function renderCompanionChrome(
   options: CompanionChromeOptions = {},
 ): (remove?: boolean) => void {
   const owned = !options.host;
+  root.addClass("cc-companion-pane");
   const chrome = options.host ?? root.createEl("header", { cls: "cc-companion-chrome" });
   if (owned) chrome.createEl("h2", { cls: "cc-companion-chrome-title", text: title });
   const controls = chrome.createDiv({ cls: "cc-companion-chrome-controls" });
