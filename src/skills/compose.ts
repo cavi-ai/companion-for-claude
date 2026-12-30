@@ -7,9 +7,10 @@ const INVOCATION = /^\/([a-z0-9-]+)(?:\s+([\s\S]*))?$/;
 export const SKILL_PREAMBLE = [
   'You are running the "{name}" skill from obsidian-agent inside Companion for Claude.',
   "The skill text was written for the `obsidian` command line; in this chat use Companion's vault tools instead:",
-  "`obsidian … files` / `search` → vault_search or list_titles; `obsidian … read path=` → note_read; `obsidian … create` → note_create;",
-  "`obsidian … append` → note_append; `obsidian … tasks` → vault_search for \"- [ ]\"; targeted edits → propose_note_edit or note_patch.",
-  "Every write asks the user first, so a \"preview and confirm\" step is the confirmation dialog. Required sub-skills are included below.",
+  "files → list_titles (nextCursor → cursor), search → vault_search, read → note_read (follow offset), tasks → inspect scoped notes for checkboxes.",
+  "create → note_create (title, folder, content without a title heading), append → note_append, edits → propose_note_edit or note_patch.",
+  "Properties → frontmatter_query (field, value) or update_frontmatter (writable fields only).",
+  "Use advertised tools only. Honor preview and approval steps. Stop on refusal. Required sub-skills are included below.",
   "If vault tools are unavailable in this chat, work from the attached context and say what you could not do.",
 ].join(" ");
 

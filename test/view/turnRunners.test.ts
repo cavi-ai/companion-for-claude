@@ -2,11 +2,15 @@ import { App, FakeElement, getLastOpenedModal } from "obsidian";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTurnDeps, AgentTurnHandlers } from "../../src/agent/loop";
 import { defaultChatControls } from "../../src/claude/chatControls";
+import type { AgentAction } from "../../src/cli/backends/types";
 import type { Conversation } from "../../src/conversations/store";
 import { DEFAULT_SETTINGS } from "../../src/types";
-import type { ToolUseBlock } from "../../src/providers/types";
+import type { CompletionRequest, ToolUseBlock } from "../../src/providers/types";
 import { ChatSession } from "../../src/view/chat/chatSession";
 import { TurnRunners, type TurnRunnersDeps, type TurnRunnersHost } from "../../src/view/chat/turnRunners";
+import { foldUsage, type ReportedUsage } from "../../src/usage/tokens";
+import { ModelCatalog } from "../../src/models/catalog";
+import { catalogsListing, noPrices, reportedCatalogs } from "../fakes/modelCatalogs";
 
 vi.mock("../../src/providers/chatTurn", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/providers/chatTurn")>()),
@@ -46,7 +50,7 @@ interface Rig {
   conversations: { activeId: ReturnType<typeof vi.fn>; list: ReturnType<typeof vi.fn>; saveEditProposal: ReturnType<typeof vi.fn>; clearEditProposal: ReturnType<typeof vi.fn> };
   deps: { [K in keyof TurnRunnersDeps]: ReturnType<typeof vi.fn> };
   runners: TurnRunners;
-  seam: { agentTurn: TurnRunners["agentTurn"]; confirmAgentWrite(b: ToolUseBlock): Promise<boolean> };
+  seam: { agentTurn: TurnRunners["agentTurn"]; confirmAgentWrite(b: ToolUseBlock): Promise<boolean>; confirmAgentAction(action: AgentAction): Promise<boolean> };
 }
 
 function rig(): Rig {
@@ -65,6 +69,7 @@ function rig(): Rig {
   const definitions = vi.fn(() => []);
   const plugin = {
     settings: structuredClone(DEFAULT_SETTINGS),
+    modelCatalogs: reportedCatalogs, modelPrices: noPrices,
     router: () => ({ anthropic: provider, chatProvider, chatCapabilities }),
     composeSystemPrompt: vi.fn(() => "system"),
     externalMcpTools: vi.fn(async () => []),
@@ -91,6 +96,43 @@ function rig(): Rig {
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+describe("TurnRunners.agentTurn progress notes", () => {
+  it.each([
+    [true, "anthropic", "updates"],
+    [false, "anthropic", undefined],
+    [true, "ollama", undefined],
+  ])("with the setting %s on %s asks for display %s", async (setting, id, display) => {
+    const { seam, plugin, chat } = rig();
+    plugin.settings.agentProgressNotes = setting;
+    plugin.chatProvider.mockReturnValue({ provider: { id, stream: vi.fn() }, model: "claude-opus-5-6" });
+    chat.controls = defaultChatControls("claude-opus-5-6");
+    const run = vi.fn(async (_request: CompletionRequest) => emptyResult);
+    vi.mocked(providerTurnRunner).mockReturnValue({ run });
+    await seam.agentTurn([], handlers, new AbortController().signal);
+    expect(run.mock.calls[0]![0].thinkingDisplay).toBe(display);
+  });
+});
+
+describe("TurnRunners.agentTurn web tools", () => {
+  it.each([
+    [true, "anthropic", []],
+    [false, "anthropic", ["web_search", "web_fetch"]],
+    [true, "ollama", ["web_search", "web_fetch"]],
+  ])("with provider web tools %s on %s offers the client tools %j", async (setting, id, client) => {
+    const { seam, plugin, chat } = rig();
+    chat.mode.setCapable(true);
+    plugin.settings.serverWebTools = setting;
+    plugin.definitions.mockReturnValue(["note_read", "web_search", "web_fetch"].map((name) => ({ name, description: name, inputSchema: {}, annotations: { readOnlyHint: true } })));
+    plugin.chatProvider.mockReturnValue({ provider: { id, stream: vi.fn() }, model: "claude-opus-5-6" });
+    const run = vi.fn(async (_request: CompletionRequest) => emptyResult);
+    vi.mocked(providerTurnRunner).mockReturnValue({ run });
+    await seam.agentTurn([], handlers, new AbortController().signal);
+    const request = run.mock.calls[0]![0];
+    expect(request.tools?.map((tool) => tool.name).filter((name) => name.startsWith("web_"))).toEqual(client);
+    expect(request.serverTools).toEqual(client.length ? undefined : ["web_search", "web_fetch"]);
+  });
 });
 
 describe("TurnRunners.streamTurn", () => {
@@ -144,6 +186,20 @@ describe("TurnRunners.streamTurn", () => {
 });
 
 describe("TurnRunners.agentTurn", () => {
+  it("uses the prompt template model's thinking budget and omits unsupported effort", async () => {
+    const { runners, chat, deps } = rig();
+    chat.controls.thinking = true;
+    deps.turnOverrides.mockReturnValue({ model: "claude-haiku-4-5-20251001", maxTokens: 4096 });
+    const run = vi.fn(async (_request: CompletionRequest) => emptyResult);
+    vi.mocked(providerTurnRunner).mockResolvedValue({ run } as never);
+
+    await runners.agentTurn([], handlers, new AbortController().signal, "c1");
+
+    const [request] = run.mock.calls[0]!;
+    expect(request).toMatchObject({ model: "claude-haiku-4-5-20251001", thinking: { type: "enabled", budget_tokens: 2048 } });
+    expect(request).not.toHaveProperty("outputConfig");
+  });
+
   it("fetches external MCP tools only in chat mode", async () => {
     const { runners, chat, plugin } = rig();
     vi.mocked(providerTurnRunner).mockResolvedValue({ run: vi.fn(async () => emptyResult) } as never);
@@ -209,6 +265,95 @@ describe("TurnRunners.agentTurn", () => {
   });
 });
 
+describe("TurnRunners token ratios", () => {
+  const listed = async (rigged: Rig) => {
+    const catalogs = await catalogsListing({});
+    rigged.plugin.modelCatalogs = () => catalogs;
+    return catalogs;
+  };
+
+  it("learns the local model's ratio from a streamed turn and still passes the usage on", async () => {
+    const r = rig();
+    const catalogs = await listed(r);
+    const onUsage = vi.fn();
+    vi.mocked(streamAttempt).mockImplementationOnce(async (_provider, _request, h) => {
+      h.onUsage?.({ input_tokens: 10 });
+      return emptyResult;
+    });
+    await r.runners.streamTurn("local", [{ role: "user", content: "x".repeat(34) }], { ...handlers, onUsage }, new AbortController().signal, { provider: { id: "ollama" } as never, model: "local-model" });
+    expect(catalogs.local.charsPerToken("local-model")).toBe(4);
+    expect(catalogs.claude.charsPerToken("local-model")).toBeUndefined();
+    expect(onUsage).toHaveBeenCalledWith({ input_tokens: 10, request: { provider: "ollama", model: "local-model" } });
+  });
+
+  it("still completes a stream and reports usage when usage storage throws", async () => {
+    const r = rig();
+    const catalogs = await listed(r);
+    const save = vi.fn(() => { throw new Error("Storage quota exceeded"); });
+    catalogs.claude = new ModelCatalog({
+      source: { identity: () => "api", scope: () => "api", list: async () => [] },
+      store: { load: () => null, save },
+    });
+    const onUsage = vi.fn();
+    vi.mocked(streamAttempt).mockImplementationOnce(async (_provider, _request, h) => {
+      h.onUsage?.({ input_tokens: 10 });
+      return { text: "answer", trace: [] };
+    });
+    await expect(r.runners.streamTurn("claude", [{ role: "user", content: "x".repeat(34) }], { ...handlers, onUsage }, new AbortController().signal))
+      .resolves.toEqual({ text: "answer", trace: [] });
+    expect(save).toHaveBeenCalledOnce();
+    expect(catalogs.claude.charsPerToken(THINKING_MODEL)).toBe(4);
+    expect(onUsage).toHaveBeenCalledWith({ input_tokens: 10, request: { provider: "anthropic", model: THINKING_MODEL } });
+  });
+
+  it.each(["during discovery", "during streaming"])("discards a token sample when its endpoint changes %s", async (when) => {
+    const r = rig();
+    const catalogs = await listed(r);
+    let endpoint = "first";
+    catalogs.claude = new ModelCatalog({
+      source: {
+        identity: () => endpoint,
+        scope: () => endpoint,
+        list: async () => {
+          if (when === "during discovery") endpoint = "second";
+          return [];
+        },
+      },
+    });
+    const onUsage = vi.fn();
+    vi.mocked(streamAttempt).mockImplementationOnce(async (_provider, _request, h) => {
+      if (when === "during streaming") endpoint = "second";
+      h.onUsage?.({ input_tokens: 10 });
+      return { text: "answer", trace: [] };
+    });
+    await expect(r.runners.streamTurn("claude", [{ role: "user", content: "x".repeat(34) }], { ...handlers, onUsage }, new AbortController().signal))
+      .resolves.toEqual({ text: "answer", trace: [] });
+    expect(catalogs.claude.charsPerToken(THINKING_MODEL)).toBeUndefined();
+    expect(onUsage).toHaveBeenCalledWith({ input_tokens: 10, request: { provider: "anthropic", model: THINKING_MODEL } });
+  });
+
+  it("pairs each agent request's own characters with its own usage", async () => {
+    const r = rig();
+    const catalogs = await listed(r);
+    let turn: ReportedUsage[] = [];
+    const measuredHandlers = { ...handlers, onUsage: (usage: ReportedUsage) => { turn = foldUsage(turn, usage); } };
+    const usages = [[{ input_tokens: 5, cache_read_input_tokens: 5 }, { output_tokens: 900 }], [{ input_tokens: 20 }]];
+    r.plugin.chatProvider.mockReturnValue({ model: "m", provider: { id: "anthropic", stream: async (_req: CompletionRequest, h: AgentTurnHandlers) => { for (const usage of usages.shift()!) h.onUsage?.(usage); } } });
+    vi.mocked(providerTurnRunner).mockImplementationOnce((deps: AgentTurnDeps) => ({
+      run: async (req) => {
+        await deps.stream({ ...req, tools: [], messages: [{ role: "user", content: "x".repeat(24) }] }, measuredHandlers);
+        expect(catalogs.claude.charsPerToken("m")).toBe(3);
+        await deps.stream({ ...req, tools: [], messages: [{ role: "user", content: "x".repeat(94) }] }, measuredHandlers);
+        return emptyResult;
+      },
+    }));
+    await r.runners.agentTurn([], handlers, new AbortController().signal, "c1");
+    expect(catalogs.claude.charsPerToken("m")).toBe(5);
+    const request = { provider: "anthropic", model: "m" };
+    expect(turn).toEqual([{ input_tokens: 5, cache_read_input_tokens: 5, output_tokens: 900, request }, { input_tokens: 20, request }]);
+  });
+});
+
 describe("TurnRunners write confirmation", () => {
   const confirmBlock = block("note_create", { path: "A.md", content: "x" });
 
@@ -235,6 +380,31 @@ describe("TurnRunners write confirmation", () => {
     await expect(pending).resolves.toBe(false);
     expect(chat.writeGrant).toBe(false);
     expect(deps.onWriteGrant).not.toHaveBeenCalled();
+  });
+});
+
+describe("TurnRunners agent action confirmation", () => {
+  const detail = `npm run build ${"x".repeat(900)} && ls`;
+  const action: AgentAction = { agent: "Scripted agent", title: "Build", kind: "execute", detail };
+
+  it("asks even when the session granted vault writes, shows the whole action, and offers no standing approval", async () => {
+    const { seam, chat } = rig();
+    chat.writeGrant = true;
+    const pending = seam.confirmAgentAction(action);
+    const { contentEl, titleEl } = getLastOpenedModal()!;
+    expect(titleEl.textContent).toBe("Scripted agent asks to run an action");
+    expect(contentEl.querySelector(".cc-write-tool")!.textContent).toBe("execute — Build");
+    expect(contentEl.querySelector(".cc-write-preview")!.textContent).toBe(detail);
+    expect(buttons().map((button) => button.textContent)).toEqual(["Allow", "Deny"]);
+    click(buttons()[0]!);
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it("declines when the dialog is closed without a choice", async () => {
+    const { seam } = rig();
+    const pending = seam.confirmAgentAction(action);
+    getLastOpenedModal()!.close();
+    await expect(pending).resolves.toBe(false);
   });
 });
 

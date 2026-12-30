@@ -1,20 +1,17 @@
 // Desktop-only ports shared by every CLI chat backend. Node comes from window.require so this file loads on mobile without executing.
 
 import type { CliChild } from "./session";
-import type { CliBackend } from "./backends/types";
+import type { CliAuthStatus, CliBackend, CliProbeRun } from "./backends/types";
 import { AGY_PRINT_PREFIX, checkAgyWindowsCommandLine } from "./backends/agy";
-import { claudeExecutableCandidates } from "../integrations/desktopRuntime";
-import type { DesktopPlatform } from "../integrations/desktop";
-import { listCodexModels, parseAgyModels, parseOpenCodeModels, type CliModel } from "./modelDiscovery";
-
-export interface CliAuthStatus {
-  loggedIn: boolean;
-  method: string;
-}
+import { claudeExecutableCandidates, type DesktopPlatform } from "../integrations/desktop";
+import { listClaudeCodeModels, listCodexModels, parseAgyModels, parseOpenCodeModels, type CliModel } from "./modelDiscovery";
+import { CLAUDE_MODELS_ARGV } from "./argv";
 
 export interface CliRuntime {
   /** Locates the backend's binary (Claude's install locations, then the login-shell PATH and common install dirs) and its version. */
   find(backend: CliBackend): Promise<{ executable: string; version: string } | null>;
+  /** Locates any command on the same PATH and its version. */
+  locate?(binary: string): Promise<{ executable: string; version: string } | null>;
   /** Runs the backend's own auth probe against the found executable. */
   probe(backend: CliBackend, executable: string): Promise<CliAuthStatus>;
   /** Optional for hosts that only implement chat; desktop detects the CLI's own model catalog. */
@@ -78,8 +75,11 @@ export function executableCandidates(backend: CliBackend, platform: DesktopPlatf
     : backend.id === "agy-cli"
       ? agyExecutableCandidates(platform, homeDir)
       : [backend.binary];
-  const inDirs = dirs.map((d) => (platform === "win32" ? `${d}\\${backend.binary}.exe` : `${d}/${backend.binary}`));
-  return [...new Set([...head, ...inDirs])];
+  return [...new Set([...head, ...inSearchDirs(backend.binary, platform, dirs)])];
+}
+
+function inSearchDirs(binary: string, platform: DesktopPlatform, dirs: string[]): string[] {
+  return dirs.map((d) => (platform === "win32" ? `${d}\\${binary}.exe` : `${d}/${binary}`));
 }
 
 export function createNodeCliRuntime(): CliRuntime {
@@ -127,6 +127,18 @@ export function createNodeCliRuntime(): CliRuntime {
     return shellPath;
   };
   let dirs: string[] = [];
+  /** The version find() last reported for each executable. */
+  const versions = new Map<string, string>();
+  /** Successful help output per executable, version and command, so an upgraded CLI is read again. */
+  const helpOutput = new Map<string, Awaited<ReturnType<typeof runProbe>>>();
+  const runHelp = async (executable: string, version: string, argv: string[]): ReturnType<typeof runProbe> => {
+    const key = JSON.stringify([executable, version, ...argv]);
+    const known = helpOutput.get(key);
+    if (known) return known;
+    const result = await runProbe(executable, argv);
+    if (result.code === 0) helpOutput.set(key, result);
+    return result;
+  };
   const childEnv = (extra?: Record<string, string>): typeof proc.env => {
     const env = { ...proc.env, ...extra };
     if (dirs.length > 0) {
@@ -137,32 +149,65 @@ export function createNodeCliRuntime(): CliRuntime {
     return env;
   };
 
+  const readSearchDirs = async (): Promise<string[]> =>
+    (dirs = searchDirs(platform, os.homedir(), await loginShellPath(), proc.env.PATH ?? proc.env.Path ?? ""));
+  /** The first candidate that reports a version; one that exists and fails ends the search. */
+  const firstWorking = async (candidates: string[]): Promise<{ executable: string; version: string } | null> => {
+    for (const executable of candidates) {
+      try {
+        const version = parseVersion(await runVersionCheck(executable, ["--version"]));
+        if (version) {
+          versions.set(executable, version);
+          return { executable, version };
+        }
+      } catch (cause) {
+        const code = (cause as { code?: string }).code;
+        if (code && MISSING.has(code)) continue;
+        return null;
+      }
+    }
+    return null;
+  };
+
+  /** Starts a protocol agent outside the vault, for an exchange that takes no prompt. */
+  const protocolSpawn = (backend: CliBackend, executable: string) => (): CliChild =>
+    spawn(executable, backend.buildCompletionArgv({ model: "", cwd: os.tmpdir() }), { cwd: os.tmpdir(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: childEnv() }) as unknown as CliChild;
+
   return {
     async find(backend) {
-      dirs = searchDirs(platform, os.homedir(), await loginShellPath(), proc.env.PATH ?? proc.env.Path ?? "");
-      for (const executable of executableCandidates(backend, platform, os.homedir(), dirs)) {
-        try {
-          const out = await runVersionCheck(executable, ["--version"]);
-          const version = parseVersion(out);
-          if (version) return { executable, version };
-        } catch (cause) {
-          const code = (cause as { code?: string }).code;
-          if (code && MISSING.has(code)) continue;
-          return null;
+      if (backend.protocol) {
+        // An agent may have no version flag, so its executable is only located; the protocol check reports the version.
+        const { binary } = backend;
+        // Read for a full path too: the agent starts with this PATH.
+        const dirs = await readSearchDirs();
+        const candidates = binary === "" ? [] : /[\\/]/.test(binary) ? [binary] : inSearchDirs(binary, platform, dirs);
+        for (const candidate of candidates) {
+          const executable = path.resolve(candidate);
+          if (await fs.access(executable, fs.constants.X_OK).then(() => true, () => false)) return { executable, version: "" };
         }
+        return null;
       }
-      return null;
+      return firstWorking(executableCandidates(backend, platform, os.homedir(), await readSearchDirs()));
+    },
+    async locate(binary) {
+      return firstWorking([...new Set([binary, ...inSearchDirs(binary, platform, await readSearchDirs())])]);
     },
     async probe(backend, executable) {
+      if (backend.protocol) return backend.protocol.probe(protocolSpawn(backend, executable));
       try {
-        return await backend.probe((argv) => runProbe(executable, argv));
+        const version = versions.get(executable) ?? "";
+        const run: CliProbeRun = (argv) => (argv.at(-1) === "--help" ? runHelp(executable, version, argv) : runProbe(executable, argv));
+        return await backend.probe(run, version);
       } catch (e) {
         console.debug("Claude Companion: CLI auth probe failed", e);
         return { loggedIn: false, method: "" };
       }
     },
     async listModels(backend, executable) {
-      if (backend.id === "codex-cli") return listCodexModels(() => spawn(executable, ["app-server"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: childEnv() }) as unknown as CliChild);
+      if (backend.protocol) return backend.protocol.listModels(protocolSpawn(backend, executable), os.tmpdir());
+      const exchange = (argv: readonly string[], cwd?: string) => () => spawn(executable, [...argv], { ...(cwd ? { cwd } : {}), stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: childEnv() }) as unknown as CliChild;
+      if (backend.id === "codex-cli") return listCodexModels(exchange(["app-server"]));
+      if (backend.id === "claude-cli") return listClaudeCodeModels(exchange(CLAUDE_MODELS_ARGV, os.tmpdir()));
       if (backend.id === "agy-cli") {
         const first = await runProbe(executable, ["--output-format", "json", "models"]);
         const res = first.code !== 0 && /flags provided but not defined|unknown flag/i.test(`${first.stderr}\n${first.stdout}`)
@@ -171,7 +216,6 @@ export function createNodeCliRuntime(): CliRuntime {
         if (res.code !== 0) throw new Error(res.stderr.trim() || res.stdout.trim() || "Antigravity model discovery failed.");
         return parseAgyModels(res.stdout);
       }
-      if (backend.id !== "opencode-cli") return [];
       const stdout = await new Promise<string>((resolve, reject) => {
         execFile(executable, ["models", "--standalone"], { timeout: 15_000, maxBuffer: 1_000_000, windowsHide: true, env: childEnv() }, (error, output) => {
           if (error) reject(new Error(error.message, { cause: error }));

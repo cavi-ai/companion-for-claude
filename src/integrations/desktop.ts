@@ -110,6 +110,12 @@ export function claudeDesktopConfigPath(
   throw new DesktopIntegrationError("Configure Claude Desktop", "Automatic Claude Desktop setup is not supported on this platform.");
 }
 
+/** Candidate `claude` executables: PATH first, then every documented install location. */
+export function claudeExecutableCandidates(platform: DesktopPlatform, homeDir: string): string[] {
+  if (platform === "win32") return ["claude", `${homeDir}\\.local\\bin\\claude.exe`];
+  return ["claude", `${homeDir}/.local/bin/claude`, "/usr/local/bin/claude", "/opt/homebrew/bin/claude"];
+}
+
 function parseJsonArray(body: string, stage: string): unknown[] {
   let parsed: unknown;
   try {

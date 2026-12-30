@@ -12,6 +12,14 @@ export function setCredential(s: PluginSettings, key: CredentialKey, value: stri
   s[key] = value.trim();
 }
 
+/** Stores the ACP agent's command line. Another agent reports other models, so a changed command clears the chosen one. */
+export function setAcpCommand(s: PluginSettings, commandLine: string): void {
+  const next = commandLine.trim();
+  if (next === s.acpCommand) return;
+  s.acpCommand = next;
+  s.acpModel = "";
+}
+
 export function addMcpServer(s: PluginSettings): void {
   s.mcpClientServers.push({ name: "", enabled: true, transport: "http", url: "", command: "", args: "" });
 }

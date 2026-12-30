@@ -1,5 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { setApiVersion } from "obsidian";
+import { describe, expect, it } from "vitest";
 import type ClaudeCompanionPlugin from "../src/main";
 import { SECRET_FIELDS } from "../src/secrets/store";
 import { DEFAULT_SETTINGS } from "../src/types";
@@ -43,8 +42,6 @@ describe("plugin persistence lifecycle", () => {
  * checks, so a future stray write cannot quietly reintroduce plaintext.
  */
 describe("credentials never reach data.json", () => {
-  afterEach(() => setApiVersion("1.11.5"));
-
   const seedPlugin = (): { plugin: ClaudeCompanionPlugin; saved: () => string } => {
     const settings = structuredClone(DEFAULT_SETTINGS);
     for (const field of SECRET_FIELDS) settings[field] = `SENTINEL-${field}`;
@@ -94,10 +91,10 @@ describe("credentials never reach data.json", () => {
     expect(plugin.secrets().get("claude-companion-api-key")).toBe("SENTINEL-apiKey");
   });
 
-  it("below 1.11.5 keeps today's behaviour rather than dropping the key", async () => {
-    setApiVersion("1.11.4");
+  it("keeps the key in data.json when a save cannot write it to the store", async () => {
     const { plugin, saved } = seedPlugin();
-    await (plugin as unknown as { persist(): Promise<void> }).persist();
+    plugin.app.secretStorage.setSecret = () => undefined;
+    await plugin.saveSettings();
     expect(saved()).toContain("SENTINEL-apiKey");
   });
 });
@@ -185,22 +182,7 @@ describe("data.json layout", () => {
     await (plugin as unknown as { persist(): Promise<void> }).persist();
     expect(Object.keys(JSON.parse(raw) as object)).toEqual([
       "settings", "conversations", "activeConversationId", "standingOrders", "orderEditQueue",
-      "published", "optimize", "buildRuns", "activeBuildRunId",
+      "published", "optimize", "utilityBatches", "buildRuns", "activeBuildRunId",
     ]);
-  });
-});
-
-describe("retired desk preferences", () => {
-  it("drops researchDeskPreferences from persisted data on the next write", async () => {
-    setApiVersion("1.11.5");
-    let stored: unknown = { settings: { apiKey: "SENTINEL-KEY" }, conversations: [], activeConversationId: null, researchDeskPreferences: { "Research/A/Project.md": { dismissedActionIds: ["x"] } } };
-    const plugin = buildPlugin({
-      mcpSyncChain: Promise.resolve(),
-      loadData: async () => structuredClone(stored),
-      saveData: async (data: unknown) => { stored = structuredClone(data); },
-    });
-    await plugin.loadSettings();
-    expect(stored).not.toHaveProperty("researchDeskPreferences");
-    expect(stored).toHaveProperty("settings");
   });
 });

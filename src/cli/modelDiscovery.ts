@@ -51,76 +51,131 @@ export function parseOpenCodeModels(stdout: string): CliModel[] {
   return [...new Set(ids)].map((id) => ({ id, label: id }));
 }
 
-/** Read-only app-server handshake and paginated catalog. Never creates a thread or turn. */
-export function listCodexModels(spawn: () => CliChild): Promise<CliModel[]> {
+interface Exchange {
+  send(message: unknown): void;
+  finish(models: CliModel[]): void;
+}
+
+/** Runs one read-only JSON-lines exchange over a child process and always stops the process. */
+function exchangeModels(
+  label: string,
+  spawn: () => CliChild,
+  start: (exchange: Exchange) => void,
+  receive: (message: Record<string, unknown>, exchange: Exchange) => void,
+): Promise<CliModel[]> {
   return new Promise((resolve, reject) => {
     const child = spawn();
-    const models = new Map<string, CliModel>();
-    const cursors = new Set<string>();
     let buffer = "";
-    let requestId = 0;
     let settled = false;
     let exited = false;
     let killTimer: number | undefined;
-    const timer = window.setTimeout(() => finish(new Error("Codex model discovery timed out.")), 10_000);
-    const stop = (): void => {
-      if (exited) return;
-      killTimer = window.setTimeout(() => { if (!exited) child.kill("SIGKILL"); }, 2_000);
-      child.kill("SIGTERM");
-    };
-    const finish = (error?: Error): void => {
-      if (settled) return;
+    const timer = window.setTimeout(() => fail(new Error(`${label} model discovery timed out.`)), 10_000);
+    const settle = (): boolean => {
+      if (settled) return false;
       settled = true;
       window.clearTimeout(timer);
-      stop();
-      if (error) reject(error);
-      else resolve([...models.values()]);
+      if (!exited) {
+        killTimer = window.setTimeout(() => { if (!exited) child.kill("SIGKILL"); }, 2_000);
+        child.kill("SIGTERM");
+      }
+      return true;
     };
-    const send = (message: unknown): void => {
-      if (settled) return;
-      try {
-        child.stdin.write(`${JSON.stringify(message)}\n`, (error) => { if (error) finish(error); });
-      } catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
-    };
-    const list = (cursor?: string): void => {
-      send({ id: ++requestId, method: "model/list", params: { limit: 100, includeHidden: false, ...(cursor ? { cursor } : {}) } });
+    const fail = (error: unknown): void => { if (settle()) reject(error instanceof Error ? error : new Error(String(error))); };
+    const exchange: Exchange = {
+      finish: (models) => { if (settle()) resolve(models); },
+      send: (message) => {
+        if (settled) return;
+        try {
+          child.stdin.write(`${JSON.stringify(message)}\n`, (error) => { if (error) fail(error); });
+        } catch (error) { fail(error); }
+      },
     };
     child.on("exit", () => {
       exited = true;
       if (killTimer !== undefined) window.clearTimeout(killTimer);
-      finish(new Error("Codex exited before returning its models."));
+      fail(new Error(`${label} exited before returning its models.`));
     });
-    child.on("error", (error) => finish(error));
-    child.stdin.on?.("error", (error) => finish(error));
+    child.on("error", fail);
+    child.stdin.on?.("error", fail);
     child.stderr.on("data", () => {}); // Drain startup diagnostics without exposing credentials.
     child.stdout.on("data", (chunk) => {
       if (settled) return;
       buffer += String(chunk);
-      if (buffer.length > 1_000_000) { finish(new Error("Codex model response is too large.")); return; }
+      if (buffer.length > 1_000_000) { fail(new Error(`${label} model response is too large.`)); return; }
       let newline: number;
       while (!settled && (newline = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, newline).trim();
         buffer = buffer.slice(newline + 1);
         if (!line) continue;
-        try {
-          const message = JSON.parse(line) as { id?: number; error?: { message?: string }; result?: { data?: Record<string, unknown>[]; nextCursor?: string | null } };
-          if (message.id !== requestId) continue;
-          if (message.error) { finish(new Error(message.error.message ?? "Codex model discovery failed.")); return; }
-          if (requestId === 0) { send({ method: "initialized", params: {} }); list(); continue; }
-          if (!Array.isArray(message.result?.data)) throw new Error("Codex returned an invalid model list.");
-          for (const model of message.result.data) {
-            if (!model || model.hidden === true) continue;
-            const id = typeof model.model === "string" ? model.model.trim() : typeof model.id === "string" ? model.id.trim() : "";
-            if (id && !models.has(id)) models.set(id, { id, label: typeof model.displayName === "string" ? model.displayName : id });
-          }
-          const cursor = message.result.nextCursor;
-          if (!cursor) { finish(); return; }
-          if (cursors.has(cursor)) throw new Error("Codex repeated a model-list cursor.");
-          cursors.add(cursor);
-          list(cursor);
-        } catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
+        try { receive(JSON.parse(line) as Record<string, unknown>, exchange); } catch (error) { fail(error); }
       }
     });
-    send({ id: 0, method: "initialize", params: { clientInfo: { name: "claude_companion", title: "Claude Companion", version: "1" } } });
+    start(exchange);
   });
+}
+
+const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+/** Read-only app-server handshake and paginated catalog. Never creates a thread or turn. */
+export function listCodexModels(spawn: () => CliChild): Promise<CliModel[]> {
+  const models = new Map<string, CliModel>();
+  const cursors = new Set<string>();
+  let requestId = 0;
+  const list = (exchange: Exchange, cursor?: string): void => {
+    exchange.send({ id: ++requestId, method: "model/list", params: { limit: 100, includeHidden: false, ...(cursor ? { cursor } : {}) } });
+  };
+  return exchangeModels(
+    "Codex",
+    spawn,
+    (exchange) => exchange.send({ id: 0, method: "initialize", params: { clientInfo: { name: "claude_companion", title: "Claude Companion", version: "1" } } }),
+    (raw, exchange) => {
+      const message = raw as { id?: number; error?: { message?: string }; result?: { data?: Record<string, unknown>[]; nextCursor?: string | null } };
+      if (message.id !== requestId) return;
+      if (message.error) throw new Error(message.error.message ?? "Codex model discovery failed.");
+      if (requestId === 0) { exchange.send({ method: "initialized", params: {} }); list(exchange); return; }
+      if (!Array.isArray(message.result?.data)) throw new Error("Codex returned an invalid model list.");
+      for (const model of message.result.data) {
+        if (!model || model.hidden === true) continue;
+        const id = text(model.model) || text(model.id);
+        if (id && !models.has(id)) models.set(id, { id, label: typeof model.displayName === "string" ? model.displayName : id });
+      }
+      const cursor = message.result.nextCursor;
+      if (!cursor) { exchange.finish([...models.values()]); return; }
+      if (cursors.has(cursor)) throw new Error("Codex repeated a model-list cursor.");
+      cursors.add(cursor);
+      list(exchange, cursor);
+    },
+  );
+}
+
+/** Claude Code's reported models: full ids where it resolves an alias, except a variant such as `[1m]`, which only its own value selects. */
+export function parseClaudeCodeModels(raw: unknown): CliModel[] {
+  if (!Array.isArray(raw)) return [];
+  const models = new Map<string, CliModel & { byDefault: boolean }>();
+  for (const entry of raw as unknown[]) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const { value, resolvedModel, displayName } = entry as Record<string, unknown>;
+    const alias = text(value);
+    const id = alias.endsWith("]") ? alias : text(resolvedModel) || alias;
+    // The "default" entry repeats a model that is also listed under its own name; the name wins.
+    if (id && models.get(id)?.byDefault !== false) models.set(id, { id, label: text(displayName) || id, byDefault: alias === "default" });
+  }
+  return [...models.values()].map(({ id, label }) => ({ id, label }));
+}
+
+/** The stream-json initialize handshake. It reports the account's models without starting a turn. */
+export function listClaudeCodeModels(spawn: () => CliChild): Promise<CliModel[]> {
+  const requestId = "models";
+  return exchangeModels(
+    "Claude Code",
+    spawn,
+    (exchange) => exchange.send({ type: "control_request", request_id: requestId, request: { subtype: "initialize", hooks: null } }),
+    (message, exchange) => {
+      if (message.type !== "control_response") return;
+      const response = message.response as { subtype?: unknown; request_id?: unknown; error?: unknown; response?: { models?: unknown } } | undefined;
+      if (response?.request_id !== requestId) return;
+      if (response.subtype !== "success") throw new Error(text(response.error) || "Claude Code model discovery failed.");
+      exchange.finish(parseClaudeCodeModels(response.response?.models));
+    },
+  );
 }

@@ -5,11 +5,13 @@
 import { type App, TFile } from "obsidian";
 import { CompanionNotice as Notice } from "../notice";
 import { errorMessage } from "../records";
+import { sourceUrlFromProperties } from "../sources/detect";
+import { prepareSourceMarkdown, renderSourceMarkdown } from "../sources/sourceMarkdown";
 import { completeJsonWithRepair } from "../providers/jsonRepair";
 import type { ProviderSelection } from "../providers/router";
 import { ensureVaultFolder, uniqueNotePath } from "../vault/vaultFiles";
 import { ARGUMENT_MAP_SCHEMA, ARGUMENT_MAP_SYSTEM, argumentMapPrompt, parseArgumentMap, renderArgumentMap, type ArticleInput } from "./argumentMap";
-import { CHAPTER_MAP_SCHEMA, CHAPTER_MAP_SYSTEM, chapterMapPrompt, parseChapterMap, renderChapterMap, videoFields, watchLinks, type VideoInput } from "./chapterMap";
+import { analyzeVideo, CHAPTER_MAP_SCHEMA, renderChapterMap, videoFields, watchLinks, type VideoInput } from "./chapterMap";
 import { parseCsv, renderDatasetExplorer } from "./datasetExplorer";
 import { fingerprint } from "./fingerprint";
 import { parseTranscript, youtubeId, type Transcript } from "./transcript";
@@ -21,15 +23,18 @@ export interface LivingSourcesDeps {
   folder(): string;
   /** The model for argument and chapter maps; may ask for consent. */
   selection(): Promise<ProviderSelection>;
+  /** Capture the current plugin session before starting asynchronous work. */
+  lifecycleGuard?(): () => void;
   /** A YouTube video's transcript, fetched when the note holds none; absent where pages cannot be parsed. */
   transcript?(url: string): Promise<Transcript | null>;
   now?(): Date;
 }
 
-/** A video note's URL: the enriched `url`, else the clipper's `source`. */
-function videoUrl(fm: Record<string, unknown>): string | null {
-  for (const value of [fm.url, fm.source]) if (typeof value === "string" && /^https?:\/\//i.test(value.trim())) return value.trim();
-  return null;
+function videoSource(raw: string, cached: Record<string, unknown>) {
+  const prepared = prepareSourceMarkdown(raw);
+  const properties = "source" in prepared.properties || "url" in prepared.properties ? prepared.properties : cached;
+  const url = sourceUrlFromProperties({ url: properties.url }) ?? sourceUrlFromProperties({ source: properties.source });
+  return { prepared, body: noteBody(raw), url: url ?? null };
 }
 
 /** What a chapter map is built from: the video URL and any transcript the note holds. */
@@ -57,6 +62,7 @@ export class LivingSources {
 
   /** Open the source's view, building it first when it is missing or out of date. */
   async open(source: TFile): Promise<void> {
+    const assertActive = this.deps.lifecycleGuard?.();
     const kind = this.kindOf(source);
     if (!kind) {
       new Notice("Living views are available for article notes, video notes, and dataset notes with a CSV.");
@@ -68,8 +74,9 @@ export class LivingSources {
       const binding = view ? readBinding(await this.app.vault.read(view)) : null;
       if (!view || binding?.hash !== current) {
         if (kind !== "dataset-explorer") new Notice(`Building the ${KIND_LABEL[kind]} for ${source.basename}…`);
-        view = await this.rebuild(source, kind, view, current);
+        view = await this.rebuild(source, kind, view, assertActive, current);
       }
+      assertActive?.();
       await this.app.workspace.getLeaf(false).openFile(view, { state: { mode: "preview" } });
     } catch (error) {
       new Notice(`Couldn't build the living view: ${errorMessage(error)}`);
@@ -88,6 +95,7 @@ export class LivingSources {
   }
 
   private async fillStatus(row: HTMLElement, viewPath: string): Promise<void> {
+    const assertActive = this.deps.lifecycleGuard?.();
     const view = this.app.vault.getAbstractFileByPath(viewPath);
     if (!(view instanceof TFile)) return;
     const binding = readBinding(await this.app.vault.read(view));
@@ -113,7 +121,7 @@ export class LivingSources {
         this.failed.delete(view.path);
         b.disabled = true;
         state.setText("Rebuilding…");
-        void this.rebuild(source, binding.kind, view).then(
+        void this.rebuild(source, binding.kind, view, assertActive).then(
           () => this.refresh(row, view.path),
           (error: unknown) => {
             state.setText(`Rebuild failed: ${errorMessage(error)}`);
@@ -137,7 +145,7 @@ export class LivingSources {
     }
     state.setText("Source changed · rebuilding…");
     try {
-      await this.rebuild(source, binding.kind, view, current);
+      await this.rebuild(source, binding.kind, view, assertActive, current);
       this.refresh(row, view.path);
     } catch (error) {
       this.failed.set(view.path, { hash: current, message: errorMessage(error) });
@@ -163,13 +171,15 @@ export class LivingSources {
    * Build the view and write it; concurrent rebuilds of one source share a run. With `unlessHash`, a view
    * already bound to that source fingerprint is kept, so a staleness check that raced a finished rebuild costs no model call.
    */
-  private rebuild(source: TFile, kind: LivingKind, existing: TFile | null, unlessHash?: string): Promise<TFile> {
+  private rebuild(source: TFile, kind: LivingKind, existing: TFile | null, assertActive?: () => void, unlessHash?: string): Promise<TFile> {
     const key = `${source.path}\u0000${kind}`;
     const running = this.building.get(key);
     if (running) return running;
     const run = (async () => {
       if (existing && unlessHash !== undefined && readBinding(await this.app.vault.read(existing))?.hash === unlessHash) return existing;
-      const note = await this.build(source, kind);
+      assertActive?.();
+      const note = await this.build(source, kind, assertActive);
+      assertActive?.();
       if (existing && this.app.vault.getAbstractFileByPath(existing.path) === existing) {
         await this.app.vault.modify(existing, note);
         this.failed.delete(existing.path);
@@ -179,14 +189,16 @@ export class LivingSources {
       const folder = path.slice(0, path.lastIndexOf("/"));
       await ensureVaultFolder(this.app, folder);
       const base = path.slice(folder.length + 1, -".md".length);
-      return this.app.vault.create(await uniqueNotePath(this.app, folder, base, "md"), note);
+      const target = await uniqueNotePath(this.app, folder, base, "md");
+      assertActive?.();
+      return this.app.vault.create(target, note);
     })().finally(() => this.building.delete(key));
     this.building.set(key, run);
     return run;
   }
 
   /** The view note text for the source as it is now. */
-  private async build(source: TFile, kind: LivingKind): Promise<string> {
+  private async build(source: TFile, kind: LivingKind, assertActive?: () => void): Promise<string> {
     const fm = this.app.metadataCache.getFileCache(source)?.frontmatter ?? {};
     const title = typeof fm.title === "string" && fm.title.trim() ? fm.title.trim() : source.basename;
     const binding = { source: source.path.replace(/\.md$/, ""), kind, generated: (this.deps.now?.() ?? new Date()).toISOString() };
@@ -199,13 +211,15 @@ export class LivingSources {
         ...(Array.isArray(fm.key_claims) ? { keyClaims: fm.key_claims.map(String) } : {}),
         ...(typeof fm.url === "string" ? { url: fm.url } : {}),
       };
-      const map = await this.complete(ARGUMENT_MAP_SYSTEM, argumentMapPrompt(input), ARGUMENT_MAP_SCHEMA, parseArgumentMap, 2500);
+      const complete = await this.mapCompletion(ARGUMENT_MAP_SCHEMA, 2500, assertActive);
+      const map = await complete(ARGUMENT_MAP_SYSTEM, argumentMapPrompt(input), parseArgumentMap);
       return buildViewNote({ ...binding, title: `${title} — ${KIND_LABEL[kind]}`, hash: fingerprint(text), html: renderArgumentMap(map, input) });
     }
     if (kind === "chapter-map") {
-      const body = noteBody(await this.app.vault.read(source));
-      const url = videoUrl(fm);
+      const original = await this.app.vault.read(source);
+      const { prepared, body, url } = videoSource(original, fm);
       const id = url ? youtubeId(url) : null;
+      assertActive?.();
       const transcript = parseTranscript(body) ?? (url && id && this.deps.transcript ? await this.deps.transcript(url) : null);
       if (!transcript) {
         throw new Error(id ? "The video has no transcript Companion can read" : "Add the video's transcript to the note or a YouTube url to its properties");
@@ -217,9 +231,14 @@ export class LivingSources {
         ...(typeof fm.summary === "string" ? { summary: fm.summary } : {}),
         ...(url ? { url } : {}),
       };
-      const map = await this.complete(CHAPTER_MAP_SYSTEM, chapterMapPrompt(input), CHAPTER_MAP_SCHEMA, (raw) => parseChapterMap(raw, transcript), 3000);
-      await this.app.fileManager.processFrontMatter(source, (front: Record<string, unknown>) => {
-        Object.assign(front, videoFields(map));
+      const complete = await this.mapCompletion(CHAPTER_MAP_SCHEMA, 3000, assertActive);
+      const map = await analyzeVideo(input, complete);
+      assertActive?.();
+      await this.app.vault.process(source, current => {
+        assertActive?.();
+        if (current !== original) throw new Error("Video note changed during analysis. Retry with the current note.");
+        for (const [key, value] of Object.entries(videoFields(map))) prepared.document.set(key, value);
+        return renderSourceMarkdown(prepared);
       });
       return buildViewNote({
         ...binding,
@@ -238,20 +257,23 @@ export class LivingSources {
     return buildViewNote({ ...binding, title: `${title} — ${KIND_LABEL[kind]}`, hash: fingerprint(csv), html });
   }
 
-  /** One schema-bound model call with a single repair turn. */
-  private async complete<T>(system: string, user: string, schema: Record<string, unknown>, parse: (raw: string) => T, maxTokens: number): Promise<T> {
-    const selection = await this.deps.selection();
-    const { response } = await completeJsonWithRepair(selection.provider, {
-      system,
-      messages: [{ role: "user", content: user }],
-      model: selection.model,
-      maxTokens,
-      temperature: 0,
-      responseFormat: "json",
-      responseSchema: schema,
-      thinking: { type: "disabled" },
-    }, parse);
-    return response;
+  /** Resolve one model for the map, including all sections and repair calls. */
+  private async mapCompletion(schema: Record<string, unknown>, maxTokens: number, assertActive?: () => void) {
+    assertActive?.();
+    const { provider, model } = await this.deps.selection();
+    return async <T>(system: string, user: string, parse: (raw: string) => T): Promise<T> => {
+      const { response } = await completeJsonWithRepair(provider, {
+        system,
+        messages: [{ role: "user", content: user }],
+        model,
+        maxTokens,
+        temperature: 0,
+        responseFormat: "json",
+        responseSchema: schema,
+        thinking: { type: "disabled" },
+      }, parse, assertActive);
+      return response;
+    };
   }
 
   private assetOf(source: TFile): TFile | null {
@@ -266,7 +288,8 @@ export class LivingSources {
   private async sourceFingerprint(source: TFile, kind: LivingKind): Promise<string> {
     if (kind === "argument-map") return fingerprint(noteBody(await this.app.vault.read(source)));
     if (kind === "chapter-map") {
-      return fingerprint(videoKey(videoUrl(this.app.metadataCache.getFileCache(source)?.frontmatter ?? {}), noteBody(await this.app.vault.read(source))));
+      const { url, body } = videoSource(await this.app.vault.read(source), this.app.metadataCache.getFileCache(source)?.frontmatter ?? {});
+      return fingerprint(videoKey(url, body));
     }
     const asset = this.assetOf(source);
     if (!asset) throw new Error("The dataset's CSV is not in the vault");

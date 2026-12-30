@@ -47,7 +47,7 @@ it("invalidates deleted files and folder descendants without matching sibling pa
   expect(targets[0]?.path).toBe("Notes/Alpha.md");
 });
 
-it("leaves unrelated, already unavailable, and legacy citations unchanged", () => {
+it("leaves unrelated, already unavailable, and short-name citations unchanged", () => {
   const targets = [{ linkpath: "Alpha", heading: null, path: null }];
   expect(invalidateCitationTargets(targets, "Notes")).toBe(targets);
   expect(invalidateCitationTargets(undefined, "Notes")).toBeUndefined();

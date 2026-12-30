@@ -5,7 +5,7 @@
 
 import { replyJson } from "../providers/replyJson";
 import { embedJson, escapeHtml, page } from "./page";
-import { formatTime, parseTime, transcriptLines, youtubeLink, type Transcript } from "./transcript";
+import { formatTime, parseTime, transcriptLines, youtubeLink, type Transcript, type TranscriptSegment } from "./transcript";
 
 export interface Chapter {
   start: number;
@@ -91,6 +91,68 @@ export function chapterMapPrompt(input: VideoInput): string {
   ].filter(Boolean).join("\n");
 }
 
+type CompleteMap = (system: string, prompt: string, parse: (raw: string) => ChapterMap) => Promise<ChapterMap>;
+
+function transcriptSections(transcript: Transcript): Transcript[] {
+  const sections: Transcript[] = [];
+  let section: Transcript = { segments: [], chapters: [] };
+  let size = 0;
+  for (const segment of transcript.segments) {
+    const overhead = formatTime(segment.start).length + 2;
+    const limit = MAX_TRANSCRIPT - overhead;
+    for (let offset = 0; offset < segment.text.length; offset += limit) {
+      const text = segment.text.slice(offset, offset + limit);
+      if (size + overhead + text.length > MAX_TRANSCRIPT) {
+        sections.push(section);
+        section = { segments: [], chapters: [] };
+        size = 0;
+      }
+      section.segments.push({ start: segment.start, text });
+      size += overhead + text.length;
+    }
+  }
+  sections.push(section);
+  if (sections.length === 1) return [transcript];
+  for (const part of sections) {
+    const first = part.segments[0]?.start ?? 0;
+    const last = part.segments.at(-1)?.start ?? first;
+    part.chapters = transcript.chapters.filter((chapter) => chapter.start >= first && chapter.start <= last);
+  }
+  return sections;
+}
+
+function sectionDigest(map: ChapterMap): string {
+  return JSON.stringify({
+    summary: map.summary.slice(0, 500),
+    chapters: map.chapters.map(({ start, title, summary }) => ({
+      start: formatTime(start), title: title.slice(0, 64), summary: summary.slice(0, 120),
+    })),
+    key_moments: map.moments.map(({ time, moment }) => ({ time: formatTime(time), moment: moment.slice(0, 140) })),
+  });
+}
+
+export async function analyzeVideo(input: VideoInput, complete: CompleteMap): Promise<ChapterMap> {
+  let maps: ChapterMap[] = [];
+  for (const transcript of transcriptSections(input.transcript)) {
+    maps.push(await complete(CHAPTER_MAP_SYSTEM, chapterMapPrompt({ ...input, transcript }), (raw) => parseChapterMap(raw, transcript)));
+  }
+  while (maps.length > 1) {
+    const combined: ChapterMap[] = [];
+    for (let i = 0; i < maps.length; i += 3) {
+      const group = maps.slice(i, i + 3);
+      if (group.length === 1) {
+        combined.push(group[0]!);
+        continue;
+      }
+      const system = "Combine the section maps into one chapter map. Summarize every section, including the ending. Keep meaningful chapter boundaries and key moments across the video. Use only the supplied section maps and their timestamps. Return one JSON object with summary, chapters, and key_moments.";
+      const prompt = group.map(sectionDigest).join("\n");
+      combined.push(await complete(system, prompt, (raw) => parseChapterMap(raw, input.transcript)));
+    }
+    maps = combined;
+  }
+  return maps[0]!;
+}
+
 /** The transcript line start nearest `seconds`, or null past the end of the video. */
 function snap(seconds: number, transcript: Transcript): number | null {
   const starts = transcript.segments.map((s) => s.start);
@@ -149,7 +211,7 @@ const CSS = `
 .lv-line.is-hit { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 `;
 
-const SCRIPT = `
+const SCRIPT = String.raw`
 var data = JSON.parse(document.getElementById("lv-data").textContent);
 var lines = document.getElementById("lv-lines"), filter = document.getElementById("lv-filter");
 function fmt(s) { var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = Math.floor(s % 60); return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); }
@@ -175,15 +237,34 @@ document.querySelectorAll("[data-jump]").forEach(function (b) {
 });
 `;
 
+/** Reserve a row for each jump, then spend the remaining budget in transcript order. */
+function embeddedSegments(map: ChapterMap, transcript: Transcript): TranscriptSegment[] {
+  const targets = new Set([...map.chapters.map((c) => c.start), ...map.moments.map((m) => m.time)]);
+  const perTarget = Math.floor(MAX_EMBED / Math.max(1, targets.size));
+  const reserved = new Map<TranscriptSegment, number>();
+  let remaining = MAX_EMBED;
+  for (const segment of transcript.segments) {
+    if (!targets.size) break;
+    if (!targets.delete(segment.start)) continue;
+    const size = Math.min(perTarget, segment.text.length);
+    reserved.set(segment, size);
+    remaining -= size;
+  }
+
+  const rows: TranscriptSegment[] = [];
+  for (const segment of transcript.segments) {
+    remaining += reserved.get(segment) ?? 0;
+    if (!remaining) continue;
+    const text = segment.text.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, "");
+    if (text) rows.push({ start: segment.start, text });
+    remaining -= text.length;
+  }
+  return rows;
+}
+
 /** The chapter map as a self-contained page with the transcript embedded. */
 export function renderChapterMap(map: ChapterMap, input: Pick<VideoInput, "title" | "channel" | "url" | "transcript">): string {
-  const segments: Array<{ start: number; text: string }> = [];
-  let size = 0;
-  for (const s of input.transcript.segments) {
-    if (size + s.text.length > MAX_EMBED) break;
-    segments.push({ start: s.start, text: s.text });
-    size += s.text.length;
-  }
+  const segments = embeddedSegments(map, input.transcript);
   const chapters = map.chapters.map((c) =>
     `<button type="button" class="lv-chapter" data-jump="${c.start}"><span class="lv-time">${formatTime(c.start)}</span><span class="lv-title">${escapeHtml(c.title)}</span>${c.summary ? `<span class="lv-desc">${escapeHtml(c.summary)}</span>` : ""}</button>`,
   ).join("\n");

@@ -91,6 +91,7 @@ describe("runCliCompletion", () => {
     await tick();
     t.children[0]!.stderr.emit("data", Buffer.from("boom"));
     t.children[0]!.emit("exit", 2);
+    t.children[0]!.emit("close", 2);
     await expect(p).rejects.toThrow("Claude Code exited (code 2). boom");
   });
 
@@ -144,6 +145,7 @@ describe("runCliCompletion", () => {
     expect(c.stdin.ended).toBe(true);
     feed(c, '{"type":"item.completed","item":{"type":"agent_message","text":"hi there"}}\n');
     c.emit("exit", 0);
+    c.emit("close", 0);
     await expect(p).resolves.toBe("hi there");
   });
 

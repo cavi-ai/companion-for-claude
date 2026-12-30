@@ -2,10 +2,11 @@ import type { ChatMessage } from "../types";
 import type { ChatTurnMode, ChatTurnReceipt } from "../conversations/store";
 import type { AgentTurnResult } from "../agent/loop";
 import type { StartTurnInput } from "./turnService";
-
+import { modelMissing } from "../claude/models";
 export interface CliSignIn {
   label: string;
-  signInHint: string;
+  /** Why the CLI cannot take a turn, from its latest check. */
+  notReadyText(): string;
   available(): boolean;
   refresh(): Promise<unknown>;
 }
@@ -19,6 +20,8 @@ export interface PreflightDeps<P extends ProviderLike> {
   backend: string;
   /** Selected images/PDFs must survive the chosen transport. */
   hasMedia?: boolean;
+  /** The model this turn names itself, in place of the chosen one. */
+  modelOverride?: string | null;
   chatProvider(): { provider: P; model: string };
   chatCapabilities(): { cli: boolean; local: boolean };
   anthropicHasCredentials(): boolean;
@@ -27,11 +30,11 @@ export interface PreflightDeps<P extends ProviderLike> {
 
 export type Preflight<P> =
   | { ok: true; provider: P; model: string; caps: { cli: boolean; local: boolean }; reprobed: boolean }
-  | { ok: false; notice: string };
+  | { ok: false; notice: string; needsModel?: true };
 
-const CLI_BACKENDS = ["claude-cli", "codex-cli", "opencode-cli", "agy-cli"];
+const CLI_BACKENDS = ["claude-cli", "codex-cli", "opencode-cli", "agy-cli", "acp-cli"];
 
-/** Decides whether a send may start: the CLI sign-in gate (re-probing a stale cache once) and the provider credential gate. */
+/** Decides whether a send may start: the CLI sign-in gate (re-probing a stale cache once), the provider credential gate, and the chosen-model gate. */
 export async function preflightTurn<P extends ProviderLike>(deps: PreflightDeps<P>): Promise<Preflight<P>> {
   const { backend } = deps;
   let { provider, model } = deps.chatProvider();
@@ -49,7 +52,7 @@ export async function preflightTurn<P extends ProviderLike>(deps: PreflightDeps<
       }
     }
     if (!caps.cli) {
-      return { ok: false, notice: signIn?.available() ? `${label} is not signed in — ${signIn.signInHint}, or add an API key in Companion settings.` : `${label} runs on desktop only. Add an API key to chat here.` };
+      return { ok: false, notice: signIn?.available() ? `${signIn.notReadyText()} You can also add an API key in Companion settings.` : `${label} runs on desktop only. Add an API key to chat here.` };
     }
   }
   if (!provider.hasCredentials() && (backend !== "auto" || deps.hasMedia)) {
@@ -60,6 +63,10 @@ export async function preflightTurn<P extends ProviderLike>(deps: PreflightDeps<
           ? "Set the endpoint host and model in Companion settings → Local models."
           : "Add your Anthropic credential in Claude Companion settings first.";
     return { ok: false, notice };
+  }
+  // Local streams and agent capability checks use the configured chat model.
+  if (provider.hasCredentials() && modelMissing(provider.id, caps.local ? model : deps.modelOverride ?? model)) {
+    return { ok: false, notice: "Choose a model for this chat, then send again.", needsModel: true };
   }
   // These two transports preserve media blocks; the others cannot transmit them.
   if (deps.hasMedia && provider.id !== "anthropic" && provider.id !== "claude-cli") return { ok: false, notice: "Request not sent. The selected connection currently sends text only. Choose Claude (Anthropic API) or Claude Code to include attachments, or remove them from Message context." };
@@ -140,11 +147,10 @@ export interface TurnPersistence {
   interruptTurn(conversationId: string, turnId: string, messages: ChatMessage[], error?: string): Promise<void>;
 }
 
-/** The message list a turn should persist as: `base` plus the assistant reply, when one was produced. */
+/** The message list a turn should persist as: `base` plus the assistant reply, when one was produced or the model declined. */
 export function appendAssistantMessage(base: ChatMessage[], result: AgentTurnResult): ChatMessage[] {
-  const full = result.text.trim();
-  if (!full) return base;
-  return [...base, { role: "assistant", content: result.text, ...(result.trace.length > 0 ? { toolTrace: result.trace } : {}) }];
+  if (!result.text.trim() && !result.refusal) return base;
+  return [...base, { role: "assistant", content: result.text, ...(result.trace.length > 0 ? { toolTrace: result.trace } : {}), ...(result.refusal ? { refusal: result.refusal } : {}) }];
 }
 
 export function turnPersistence(

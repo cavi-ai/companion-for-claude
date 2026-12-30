@@ -31,9 +31,9 @@ export function zoteroLibrary(host: Pick<VaultToolsHost, "settings">): ZoteroLib
 }
 
 /** Run the source-enrichment pipeline on a research source the agent just imported. */
-export async function enrichImportedResearchSource(host: Pick<VaultToolsHost, "app" | "enrichment">, path: string): Promise<void> {
+export async function enrichImportedResearchSource(host: Pick<VaultToolsHost, "app" | "enrichment">, path: string): Promise<boolean> {
   const file = host.app.vault.getAbstractFileByPath(path);
-  if (!(file instanceof TFile)) return;
+  if (!(file instanceof TFile)) return false;
   const outcome = await host.enrichment().enrichResearchSource({
     path: file.path,
     basename: file.basename,
@@ -41,6 +41,7 @@ export async function enrichImportedResearchSource(host: Pick<VaultToolsHost, "a
     stat: { size: file.stat.size },
   });
   if (outcome.status === "failed") throw outcome.error;
+  return outcome.status === "enriched";
 }
 
 /**

@@ -7,6 +7,7 @@ import type { SourceTypeSchema } from "../sources/types";
 import { extractFields, type ExtractDeps } from "../sources/extract";
 import { sanitize } from "../memory/sanitize";
 import { prepareSourceMarkdown } from "../sources/sourceMarkdown";
+import { readCapturedContent } from "./parse";
 
 export interface ResearchSourceEnrichment {
   summary: string;
@@ -29,14 +30,7 @@ const MIN_SOURCE_TEXT = 200;
 
 /** Payload of the length-addressed `cavi:capture` block, exactly as written. */
 export function capturedTextFromBody(body: string): string | null {
-  const match = /<!-- cavi:capture version=1 chars=(\d+) -->\n/.exec(body);
-  if (!match) return null;
-  const length = Number(match[1]);
-  if (!Number.isSafeInteger(length)) return null;
-  const start = match.index + match[0].length;
-  const end = start + length;
-  if (end > body.length) return null;
-  return body.slice(start, end);
+  return readCapturedContent(body)?.content ?? null;
 }
 
 /** The text worth summarizing: captured page content, else the abstract. */

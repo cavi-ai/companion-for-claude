@@ -24,7 +24,6 @@ function make(over: { snapshot?: typeof snapshot; doc?: string; projects?: Array
     listProjects: vi.fn(async () => over.projects ?? [project]),
     loadProject: vi.fn(async (_path: string) => over.snapshot ?? snapshot),
     loadDraftSections: vi.fn(async () => parseDraftSections(over.doc ?? outlineDoc)),
-    convertDocumentFormat: vi.fn(async () => 1),
   };
   const actions = { createProject: vi.fn(), addSource: vi.fn(), extractEvidence: vi.fn(), createClaim: vi.fn(), reviewClaim: vi.fn(), runStep: vi.fn(async () => undefined) };
   const askResearch = vi.fn(async (..._args: unknown[]) => true);
@@ -217,16 +216,6 @@ describe("ResearchView", () => {
     click(button(view, 'Draft "Codecs dominate"'));
     await flush();
     expect(draftCoordinator.preview).toHaveBeenCalledWith(snapshot, expect.objectContaining({ heading: "Codecs dominate" }), expect.anything());
-  });
-
-  it("offers clean-up on an old document", async () => {
-    const meta = encodeURIComponent(JSON.stringify({ id: "c", claimPaths: ["Research/A/Claims/C.md"], evidence: [], citations: [], provider: "companion", model: "evidence-outline-v1", generatedAt: "outline" }));
-    const v1 = `<!-- cavi:draft-section version=1 meta=${meta} fingerprint=fnv1a-0 -->\n## Codecs dominate\n\nX\n<!-- cavi:draft-section:end id=c -->\n`;
-    const { view, repository } = make({ doc: v1 });
-    await view.setProjectPath(P);
-    click(button(view, "Clean up format"));
-    await flush();
-    expect(repository.convertDocumentFormat).toHaveBeenCalledWith("Research/A/Documents/Outline.md");
   });
 
   it("shows fix-first findings", async () => {

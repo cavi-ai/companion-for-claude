@@ -22,8 +22,9 @@ import {
   extensionManifest,
   refreshedConnectionBody,
   vaultConnectionFilePath,
-  withoutLegacyBridgeEntry,
 } from "../../src/integrations/desktopExtension";
+import { MCP_PROTOCOL_VERSION } from "../../src/mcp/protocol";
+import { mcpMessage } from "../fakes/mcpClient";
 
 // The published JSON Schema omits MCPB's runtime version-presence refinement.
 const validateManifest = addFormats(new Ajv({ allErrors: false })).compile({
@@ -36,11 +37,6 @@ describe("Claude Desktop extension bundle", () => {
     const valid = validateManifest(extensionManifest(EXTENSION_VERSION));
     expect(validateManifest.errors ?? []).toEqual([]);
     expect(valid).toBe(true);
-  });
-
-  it("also accepts the legacy version marker", () => {
-    const { manifest_version, ...manifest } = extensionManifest(EXTENSION_VERSION);
-    expect(validateManifest({ ...manifest, dxt_version: manifest_version })).toBe(true);
   });
 
   it.each([
@@ -136,59 +132,38 @@ describe("refreshedConnectionBody", () => {
   });
 });
 
-describe("withoutLegacyBridgeEntry", () => {
-  const legacy = { command: "npx", args: ["-y", "mcp-remote", "http://127.0.0.1:22360/mcp", "--header", "Authorization: Bearer secret"] };
-
-  it("removes only the mcp-remote entry earlier versions wrote and keeps everything else", () => {
-    const source = JSON.stringify({ theme: "dark", mcpServers: { keep: { command: "keep" }, "obsidian-vault": legacy } });
-    expect(JSON.parse(withoutLegacyBridgeEntry(source)!)).toEqual({ theme: "dark", mcpServers: { keep: { command: "keep" } } });
-  });
-
-  it("never touches a config Companion did not write", () => {
-    expect(withoutLegacyBridgeEntry(null)).toBeNull();
-    expect(withoutLegacyBridgeEntry("{")).toBeNull();
-    expect(withoutLegacyBridgeEntry(JSON.stringify({ mcpServers: { keep: { command: "keep" } } }))).toBeNull();
-    expect(withoutLegacyBridgeEntry(JSON.stringify({ mcpServers: { "obsidian-vault": { command: "node", args: ["vault.js"] } } }))).toBeNull();
-    expect(withoutLegacyBridgeEntry(JSON.stringify({ mcpServers: { "obsidian-vault": { ...legacy, args: ["-y", "mcp-remote", "https://example.com/mcp"] } } }))).toBeNull();
-  });
-});
-
 const TOOLS = [{ name: "vault_search", inputSchema: { type: "object" } }];
+const LISTED = { resultType: "complete", tools: TOOLS, ttlMs: 0, cacheScope: "private" };
+const FOUND = { resultType: "complete", content: [{ type: "text", text: "Notes/Heron.md" }], isError: false };
+const PROXY_META = { "io.modelcontextprotocol/serverInfo": { name: "obsidian-vault", version: EXTENSION_VERSION } };
 
 /**
- * A stand-in for Companion's bridge: JSON replies, a session id, 202 for notifications, 404 for an unknown session.
- * `afterInitialized` runs once the handshake's notification is answered, so a test can change the bridge at a
- * known point instead of guessing at timing.
+ * A stand-in for Companion's bridge: JSON replies, 401 for a wrong token, 400 for a request without its headers.
+ * `afterReply` runs once a request is answered, so a test can change the bridge at a known point.
  */
-function bridge(accepted: { token: string }, afterInitialized?: () => void, toolReplyOrder?: readonly string[]) {
-  const sessions = new Set<string>();
-  const seen: Array<{ method: string; session: string | undefined; auth: string | undefined }> = [];
+function bridge(accepted: { token: string }, afterReply?: (method: string) => void, toolReplyOrder?: readonly string[]) {
+  const seen: Array<{ method: string; name: string | undefined; auth: string | undefined }> = [];
   const toolReplies = new Map<string, () => void>();
-  let next = 1;
   const server: Server = createServer((req: IncomingMessage, res) => {
     let body = "";
     req.on("data", (chunk: Buffer) => { body += chunk.toString(); });
     req.on("end", () => {
-      const message = JSON.parse(body) as { id?: number | string; method: string };
-      const session = req.headers["mcp-session-id"] as string | undefined;
-      seen.push({ method: message.method, session, auth: req.headers.authorization });
+      const message = JSON.parse(body) as { id: number | string; method: string };
+      seen.push({ method: message.method, name: req.headers["mcp-name"] as string | undefined, auth: req.headers.authorization });
       if (req.headers.authorization !== `Bearer ${accepted.token}`) { res.writeHead(401).end("{}"); return; }
-      if (message.method === "initialize") {
-        const id = `s${next++}`;
-        sessions.add(id);
-        res.writeHead(200, { "content-type": "application/json", "mcp-session-id": id });
-        res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2025-06-18", serverInfo: { name: "obsidian-vault" } } }, null, 2));
+      if (req.headers["mcp-protocol-version"] !== MCP_PROTOCOL_VERSION || req.headers["mcp-method"] !== message.method) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32020, message: "Header mismatch" } }));
         return;
       }
-      if (!session || !sessions.has(session)) { res.writeHead(404, { "content-type": "application/json" }).end('{"error":"unknown session"}'); return; }
-      if (message.id === undefined) {
-        res.writeHead(202).end();
-        if (message.method === "notifications/initialized") afterInitialized?.();
+      if (message.method !== "tools/list" && message.method !== "tools/call") {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `Method not found: ${message.method}` } }));
         return;
       }
       res.writeHead(200, { "content-type": "application/json" });
-      const result = message.method === "tools/list" ? { tools: TOOLS } : { content: [{ type: "text", text: "Notes/Heron.md" }], isError: false };
-      const reply = () => res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+      const result = message.method === "tools/list" ? LISTED : FOUND;
+      const reply = () => { res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result })); afterReply?.(message.method); };
       if (toolReplyOrder?.includes(message.method)) {
         toolReplies.set(message.method, reply);
         if (toolReplyOrder.every((method) => toolReplies.has(method))) {
@@ -199,7 +174,6 @@ function bridge(accepted: { token: string }, afterInitialized?: () => void, tool
   });
   return {
     seen,
-    forget: () => sessions.clear(),
     listen: () => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       resolve(`http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/mcp`);
@@ -266,69 +240,101 @@ function runProxy(env: Record<string, string>, lines: unknown[], args: string[] 
   });
 }
 
-const INIT = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-ai", version: "1" } } };
-const INITIALIZED = { jsonrpc: "2.0", method: "notifications/initialized" };
-const LIST = { jsonrpc: "2.0", id: 2, method: "tools/list" };
-const CALL = { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "vault_search", arguments: { query: "heron" } } };
+const DISCOVER = mcpMessage(1, "server/discover");
+const LIST = mcpMessage(2, "tools/list");
+const CALL = mcpMessage(3, "tools/call", { name: "vault_search", arguments: { query: "heron" } });
+const LISTEN = mcpMessage("listen", "subscriptions/listen", { notifications: { toolsListChanged: true, promptsListChanged: true } });
 const CLOSED = "http://127.0.0.1:9/mcp";
 
 describe("Claude Desktop extension proxy", () => {
   let server: ReturnType<typeof bridge> | null = null;
   afterEach(async () => { await server?.close(); server = null; });
 
-  it("answers the handshake and lists the saved tools while Obsidian is closed", async () => {
+  it("answers discovery and lists the saved tools while Obsidian is closed", async () => {
     const user = home({ url: CLOSED, token: "tok" });
     writeFileSync(user.tools, JSON.stringify(TOOLS));
-    const replies = await runProxy(user.env, [INIT, INITIALIZED, LIST]);
-    expect(replies[0]).toMatchObject({ id: 1, result: { serverInfo: { name: "obsidian-vault", version: EXTENSION_VERSION }, capabilities: { tools: { listChanged: true } } } });
-    expect(replies[1]).toEqual({ jsonrpc: "2.0", id: 2, result: { tools: TOOLS } });
+    const replies = await runProxy(user.env, [DISCOVER, LIST]);
+    expect(replies[0]).toMatchObject({ id: 1, result: { resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: { listChanged: true } }, _meta: PROXY_META } });
+    expect(replies[1]).toEqual({ jsonrpc: "2.0", id: 2, result: { ...LISTED, _meta: PROXY_META } });
+  });
+
+  it("rejects initialize, another revision and a request without its _meta", async () => {
+    const replies = await runProxy(home({ url: CLOSED, token: "tok" }).env, [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "c", version: "1" } } },
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: { ...LIST.params._meta, "io.modelcontextprotocol/protocolVersion": "1999-01-01" } } },
+      { jsonrpc: "2.0", id: 3, method: "tools/list" },
+      mcpMessage(4, "initialize"),
+    ]);
+    expect(replies[0]).toEqual({ jsonrpc: "2.0", id: 1, error: { code: -32022, message: "Unsupported protocol version", data: { supported: ["2026-07-28"], requested: "2025-06-18" } } });
+    expect(replies[1]).toMatchObject({ id: 2, error: { code: -32022, data: { requested: "1999-01-01" } } });
+    expect(replies[2]).toMatchObject({ id: 3, error: { code: -32602 } });
+    expect(replies[3]).toMatchObject({ id: 4, error: { code: -32601, message: expect.stringContaining("2026-07-28") } });
+  });
+
+  it("rejects malformed requests before serving discovery or accepting subscriptions", async () => {
+    const replies = await runProxy(home().env, [
+      { ...DISCOVER, jsonrpc: "1.0" },
+      { ...DISCOVER, id: true },
+      { ...LISTEN, id: null },
+      { ...LISTEN, method: "" },
+      {
+        ...LISTEN,
+        params: { ...LISTEN.params, _meta: { ...LISTEN.params._meta, "io.modelcontextprotocol/clientCapabilities": [] } },
+      },
+    ]);
+    expect(replies).toHaveLength(5);
+    for (const response of replies.slice(0, 4)) {
+      expect(response).toMatchObject({ jsonrpc: "2.0", error: { code: -32600 } });
+      expect(response).not.toHaveProperty("id");
+    }
+    expect(replies[4]).toMatchObject({ id: LISTEN.id, error: { code: -32602 } });
+  });
+
+  it("relays the bridge's own error for a method it does not implement", async () => {
+    server = bridge({ token: "tok" });
+    const url = await server.listen();
+    const replies = await runProxy(home({ url, token: "tok" }).env, [mcpMessage(5, "ping")]);
+    expect(replies).toEqual([{ jsonrpc: "2.0", id: 5, error: { code: -32601, message: "Method not found: ping" } }]);
+  });
+
+  it("sends no reply to a request the client cancelled", async () => {
+    // The bridge holds the call until the list request arrives, after the cancellation.
+    server = bridge({ token: "tok" }, undefined, ["tools/call", "tools/list"]);
+    const url = await server.listen();
+    const replies = await runProxy(home({ url, token: "tok" }).env, [CALL, { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 3 } }, LIST]);
+    expect(replies.map((r) => r.id)).toEqual([2]);
   });
 
   it.each([
     { order: ["tools/list", "tools/call"] },
     { order: ["tools/call", "tools/list"] },
-  ])("relays requests on its own bridge session and saves the tool list ($order)", async ({ order }) => {
+  ])("relays requests with their headers and saves the tool list ($order)", async ({ order }) => {
     server = bridge({ token: "tok" }, undefined, order);
     const url = await server.listen();
     const user = home({ url, token: "tok" });
-    const replies = await runProxy(user.env, [INIT, INITIALIZED, LIST, CALL]);
+    const replies = await runProxy(user.env, [DISCOVER, LIST, CALL]);
     expect(replies.map((r) => r.id).sort()).toEqual([1, 2, 3]);
-    expect(replies.find((r) => r.id === 2)!.result).toEqual({ tools: TOOLS });
+    expect(replies.find((r) => r.id === 2)!.result).toEqual(LISTED);
     expect(replies.find((r) => r.id === 3)!.result.content[0].text).toBe("Notes/Heron.md");
-    expect(server.seen.slice(0, 2)).toEqual([
-      { method: "initialize", session: undefined, auth: "Bearer tok" },
-      { method: "notifications/initialized", session: "s1", auth: "Bearer tok" },
-    ]);
-    expect(server.seen.slice(2)).toHaveLength(2);
-    expect(server.seen.slice(2)).toEqual(expect.arrayContaining([
-      { method: "tools/list", session: "s1", auth: "Bearer tok" },
-      { method: "tools/call", session: "s1", auth: "Bearer tok" },
+    expect(server.seen).toHaveLength(2);
+    expect(server.seen).toEqual(expect.arrayContaining([
+      { method: "tools/list", name: undefined, auth: "Bearer tok" },
+      { method: "tools/call", name: "vault_search", auth: "Bearer tok" },
     ]));
     expect(JSON.parse(readFileSync(user.tools, "utf8"))).toEqual(TOOLS);
-  });
-
-  it("starts a new session and retries once when the bridge forgets the old one", async () => {
-    // Obsidian restarting: the bridge forgets every session right after the handshake.
-    server = bridge({ token: "tok" }, () => server?.forget());
-    const url = await server.listen();
-    const replies = await runProxy(home({ url, token: "tok" }).env, [INIT, INITIALIZED, LIST]);
-    expect(replies.map((r) => r.id)).toEqual([1, 2]);
-    expect(server.seen.map((s) => `${s.method}@${s.session ?? "-"}`)).toEqual([
-      "initialize@-", "notifications/initialized@s1", "tools/list@s1", "initialize@-", "notifications/initialized@s2", "tools/list@s2",
-    ]);
   });
 
   it("picks up a new token from the connection file without being reinstalled", async () => {
     const accepted = { token: "old" };
     let user: ReturnType<typeof home> | null = null;
-    // Companion issuing a new token right after the handshake: the bridge and the connection file change together.
+    // Companion issuing a new token after the first reply: the bridge and the connection file change together.
     server = bridge(accepted, () => { accepted.token = "new"; user?.write({ url, token: "new" }); });
     const url = await server.listen();
     user = home({ url, token: "old" });
-    const replies = await runProxy(user.env, [INIT, INITIALIZED, LIST]);
-    expect(replies.map((r) => r.id)).toEqual([1, 2]);
-    expect(replies[1]!.result).toEqual({ tools: TOOLS });
-    expect(server.seen.at(-1)).toMatchObject({ method: "tools/list", auth: "Bearer new" });
+    const replies = await runProxy(user.env, [CALL, LIST]);
+    expect(replies.map((r) => r.id)).toEqual([3, 2]);
+    expect(replies[1]!.result).toEqual(LISTED);
+    expect(server.seen.map((s) => `${s.method} ${s.auth}`)).toEqual(["tools/call Bearer old", "tools/list Bearer old", "tools/list Bearer new"]);
   });
 
   it.skipIf(process.platform === "win32")("opens the vault in Obsidian when a tool is called while it is closed, then answers through its bridge", async () => {
@@ -340,17 +346,39 @@ describe("Claude Desktop extension proxy", () => {
     const started = join(dirname(user.file), "started.json");
     writeFileSync(started, connectionFileBody(url, "tok", { name: "Field Notes", path: "/v/Field Notes" }));
     const open = opener(0, { from: started, to: user.file });
-    const replies = await runProxy({ ...user.env, PATH: open.path }, [INIT, INITIALIZED, LIST, CALL]);
+    const replies = await runProxy({ ...user.env, PATH: open.path }, [DISCOVER, LISTEN, LIST, CALL]);
     const uri = "obsidian://open?vault=Field%20Notes";
     expect(open.args()).toEqual(proxyPlatform === "linux" ? [uri] : ["-g", uri]);
-    expect(replies.find((r) => r.id === 3)!.result).toEqual({ content: [{ type: "text", text: "Notes/Heron.md" }], isError: false });
-    expect(replies).toContainEqual({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+    expect(replies.find((r) => r.id === 3)!.result).toEqual(FOUND);
+    const subscription = { "io.modelcontextprotocol/subscriptionId": "listen" };
+    expect(replies.filter((r) => r.id === undefined)).toEqual([
+      { jsonrpc: "2.0", method: "notifications/subscriptions/acknowledged", params: { _meta: subscription, notifications: { toolsListChanged: true } } },
+      { jsonrpc: "2.0", method: "notifications/tools/list_changed", params: { _meta: subscription } },
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")("skips a cancelled write when Obsidian comes online and forwards the other call", async () => {
+    server = bridge({ token: "tok" });
+    const url = await server.listen();
+    const user = home({ url: CLOSED, token: "tok" });
+    const started = join(dirname(user.file), "started.json");
+    writeFileSync(started, connectionFileBody(url, "tok"));
+    const open = opener(0, { from: started, to: user.file });
+    const write = mcpMessage("write", "tools/call", { name: "note_create", arguments: { path: "Notes/Heron.md", content: "Heron" } });
+    const replies = await runProxy({ ...user.env, PATH: open.path }, [
+      write,
+      { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: write.id } },
+      CALL,
+    ]);
+    expect(open.args()).not.toHaveLength(0);
+    expect(replies).toEqual([{ jsonrpc: "2.0", id: CALL.id, result: FOUND }]);
+    expect(server.seen.map((request) => request.name)).toEqual(["vault_search"]);
   });
 
   it.skipIf(process.platform === "win32")("answers a tool call with what to do when Obsidian cannot be opened", async () => {
     const user = home({ url: CLOSED, token: "tok", vault: "Field Notes" });
     const open = opener(1);
-    const replies = await runProxy({ ...user.env, PATH: open.path }, [INIT, CALL]);
+    const replies = await runProxy({ ...user.env, PATH: open.path }, [DISCOVER, CALL]);
     expect(replies[1]).toMatchObject({ id: 3, result: { isError: true, content: [{ type: "text", text: expect.stringContaining("Obsidian could not be opened") }] } });
   });
 
@@ -361,20 +389,20 @@ describe("Claude Desktop extension proxy", () => {
     const vaultFile = vaultConnectionFilePath(proxyPlatform, user.env.HOME, user.env, { name: "Notes", path: "/v/Notes" });
     mkdirSync(dirname(vaultFile), { recursive: true });
     writeFileSync(vaultFile, connectionFileBody(url, "vault-token", { name: "Notes", path: "/v/Notes" }));
-    const replies = await runProxy(user.env, [INIT, INITIALIZED, LIST], [vaultFile]);
-    expect(replies[1]!.result).toEqual({ tools: TOOLS });
+    const replies = await runProxy(user.env, [DISCOVER, LIST], [vaultFile]);
+    expect(replies[1]!.result).toEqual(LISTED);
     expect(server.seen.every((s) => s.auth === "Bearer vault-token")).toBe(true);
     expect(JSON.parse(readFileSync(join(dirname(vaultFile), "tools.json"), "utf8"))).toEqual(TOOLS);
     expect(existsSync(user.tools)).toBe(false);
   });
 
   it("answers tool calls with what to do: no connection file, a rejected token", async () => {
-    const missing = await runProxy(home().env, [INIT, CALL]);
-    expect(missing[0]!.result.serverInfo.name).toBe("obsidian-vault");
+    const missing = await runProxy(home().env, [DISCOVER, CALL]);
+    expect(missing[0]!.result._meta).toEqual(PROXY_META);
     expect(missing[1]).toMatchObject({ id: 3, result: { isError: true, content: [{ text: expect.stringContaining("click Connect Claude Desktop") }] } });
     server = bridge({ token: "tok" });
     const url = await server.listen();
-    const wrong = await runProxy(home({ url, token: "nope" }).env, [INIT, CALL]);
+    const wrong = await runProxy(home({ url, token: "nope" }).env, [DISCOVER, CALL]);
     expect(wrong[1]).toMatchObject({ id: 3, result: { isError: true, content: [{ text: expect.stringContaining("rejected the token") }] } });
   });
 
@@ -406,15 +434,14 @@ describe("Claude Desktop extension proxy", () => {
       child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); });
       child.on("error", reject);
       child.on("close", () => resolve(out.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, any>)));
-      child.stdin.write(`${JSON.stringify(INIT)}\n`);
-      child.stdin.write(`${JSON.stringify(INITIALIZED)}\n`);
+      child.stdin.write(`${JSON.stringify(DISCOVER)}\n`);
       child.stdin.write(`${JSON.stringify(CALL)}\n`);
       child.stdin.end();
     });
 
     expect(existsSync(record)).toBe(true);
     expect(readFileSync(record, "utf8").trim().split("\n")).toEqual(["obsidian://open?vault=Linux%20Vault"]);
-    expect(replies.find((r) => r.id === 3)!.result).toEqual({ content: [{ type: "text", text: "Notes/Heron.md" }], isError: false });
+    expect(replies.find((r) => r.id === 3)!.result).toEqual(FOUND);
   });
 
   it.each([
@@ -423,7 +450,7 @@ describe("Claude Desktop extension proxy", () => {
     "http://user:pass@127.0.0.1:22360/mcp",
   ])("refuses non-loopback or credentialed bridge URL (%s) without leaking the bearer token", async (badUrl) => {
     const token = "super-secret-proxy-token-42";
-    const replies = await runProxy(home({ url: badUrl, token }).env, [INIT, CALL]);
+    const replies = await runProxy(home({ url: badUrl, token }).env, [DISCOVER, CALL]);
     const toolReply = replies.find((r) => r.id === 3)!;
     expect(toolReply.result.isError).toBe(true);
     expect(toolReply.result.content[0].text).toMatch(/non-loopback/i);

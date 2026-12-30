@@ -58,20 +58,6 @@ describe("writeDigestNote", () => {
     expect(await app.vault.cachedRead(f2)).toContain("v2");
   });
 
-  it("migrates a legacy `claude-session` note in place (no duplicate)", async () => {
-    const app = new App();
-    // Simulate a note written by ≤0.6.1 with the old key.
-    await app.vault.createFolder("Claude/Sessions");
-    const legacy = await app.vault.create("Claude/Sessions/old.md", "---\nclaude-session: s7\n---\n\nold body");
-    const v = renderDigestNote({ ...digest, sessionId: "s7" }, { baseTags: ["claude"] });
-    const out = await writeDigestNote(app, "Claude/Sessions", "s7", v, "2026-06-03-new");
-
-    expect(out.path).toBe(legacy.path); // modified in place, not duplicated
-    const all = app.vault.getMarkdownFiles().filter((f) => f.path.startsWith("Claude/Sessions/"));
-    expect(all.length).toBe(1);
-    expect(await app.vault.cachedRead(out)).toContain('session_id: "s7"'); // upgraded to the new key
-  });
-
   it("matches a quoted session_id in place (no duplicate)", async () => {
     const app = new App();
     // A note whose frontmatter value got quoted (e.g. reformatted by another tool).

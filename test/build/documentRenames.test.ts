@@ -14,10 +14,11 @@ function harness(done = false) {
   const deps: BuildControllerDeps = {
     settings: () => structuredClone(DEFAULT_SETTINGS), persist: async () => { saved = structuredClone(controller.serializeState()); }, isMobile: false,
     vault: {
+      exists: (path) => files.has(path),
       cachedRead: async (path) => files.get(path)!,
-      processFile: async (path, fn) => { if (writeError || !files.has(path)) throw new Error(writeError ?? `File not found: ${path}`); files.set(path, fn(files.get(path)!)); },
+      modifyFile: async (path, text) => { if (writeError || !files.has(path)) throw new Error(writeError ?? `File not found: ${path}`); files.set(path, text); },
     },
-    writeFile: async (path, text) => { files.set(path, text); }, ensureFolder: async () => {}, normalizePath: (path) => path,
+    createFile: async (path, text) => { files.set(path, text); }, ensureFolder: async () => {}, normalizePath: (path) => path,
     openFile: async (path) => { opened.push(path); }, notice: (message) => { notices.push(message); }, confirm: async () => true,
     cloud: () => { throw new Error("not a cloud test"); }, vaultBasePath: () => "/vault", desktopProcess: () => ({ platform: "darwin", env: { HOME: "/user" } }),
     desktopRuntimeLoader: async () => ({
@@ -96,6 +97,20 @@ describe("build document renames", () => {
     release();
     await executing;
     expect(h.files.get("Builds/latest.md")).toContain("**Status:** Complete");
+    expect(h.files.has("Builds/tracker.md")).toBe(false);
+    expect(h.notices).toEqual([]);
+  });
+
+  it("retries the tracker write at the new location when the vault moves it during the write", async () => {
+    const h = harness(true);
+    const modify = h.deps.vault.modifyFile;
+    const write = vi.spyOn(h.deps.vault, "modifyFile").mockImplementationOnce(async (path, content) => {
+      await h.move("Builds", "Archive/Builds");
+      await modify(path, content);
+    });
+    await h.controller.viewDependencies().start();
+    expect(write.mock.calls.slice(0, 2).map(([path]) => path)).toEqual(["Builds/tracker.md", "Archive/Builds/tracker.md"]);
+    expect(h.files.get("Archive/Builds/tracker.md")).toContain("**Status:** Complete");
     expect(h.files.has("Builds/tracker.md")).toBe(false);
     expect(h.notices).toEqual([]);
   });

@@ -31,18 +31,19 @@ trace.
 
 ## What Claude can do
 
-**Reads — always available when agent mode is on:**
+**Reads** depend on the enabled features.
 
 | Tool | What it does |
 |---|---|
 | `vault_search` | Search by meaning and keyword (semantic when enabled, otherwise keyword) |
-| `note_read` | Read a note's full Markdown by vault path |
+| `related_notes` | Find semantic neighbors when the index is available |
+| `note_read` | Read Markdown by path. Follow the returned offset for truncated notes |
 | `list_recent` | List the most recently modified notes |
 | `vault_tags` | List existing tags with usage counts |
-| `list_titles` | List every note as `path — title` |
+| `list_titles` | List paths and titles. Pass `nextCursor` as `cursor` until exhausted |
 | `get_backlinks` | Notes linking to a given note |
 | `get_outgoing_links` | Notes a given note links to |
-| `frontmatter_query` | Find notes by a frontmatter field, optionally by value |
+| `frontmatter_query` | Find notes by `field` and optional `value` |
 | `ontology_get` | Inspect the resolved vault ontology or one type and its ancestors |
 | `research_project_read` | Read a research project snapshot |
 | `research_audit` | Audit a research project and return findings |
@@ -61,20 +62,23 @@ the [MCP bridge](claude-code-bridge.md) catalog when enabled.
 
 | Tool | What it does |
 |---|---|
-| `note_create` | Create a note with indexed frontmatter |
-| `note_append` | Append to an existing note |
-| `note_update` | Replace a note's body or one section |
+| `memory_record` | Record a memory when memory write-back is enabled |
+| `note_create` | Create a note or a typed [research question](research-workbench.md#research-questions) |
+| `note_append` | Append text or create the note if missing |
+| `note_update` | Replace the whole note including frontmatter, or one section |
 | `note_patch` | Replace, append, or prepend one heading, block, frontmatter key, or document target |
-| `update_frontmatter` | Set tags and frontmatter fields |
+| `update_frontmatter` | Merge tags and writable fields. Companion protects record ownership |
 | `note_move` | Rename/move a note, rewriting backlinks |
 | `canvas_create` | Build a `.canvas` mind map wired to real notes |
 | `base_create` | Build a `.base` database view over frontmatter |
 | `ontology_propose` | Validate and propose a new ontology schema note |
-| `research_project_create` · `research_source_import` · `research_evidence_capture` · `research_evidence_review` · `research_claim_create` · `research_claim_link` · `research_outline_generate` | Research record mutations |
+| `research_project_create` · `research_source_import` | Create a project or import a source |
+| `research_evidence_capture` · `research_evidence_locate` · `research_evidence_review` | Capture a passage, set a locator and record a review decision |
+| `research_claim_create` · `research_claim_link` · `research_claim_review` | Create a claim, link evidence and record a review decision |
+| `research_outline_generate` | Save a grounded outline from selected claims |
 
-With the default ontology enabled, that's **11 reads and 16 write-gated tools**
-(plus the two optional web tools). The same set is available through the
-[MCP bridge](claude-code-bridge.md).
+In chat, `propose_note_edit` lets you review individual changes. The
+[MCP bridge](claude-code-bridge.md) has its own permissions and tool list.
 
 ## Runs on local models
 
@@ -82,8 +86,7 @@ The agent is not Claude-only. On the **Local only** backend — or after an
 offline fallback — the same loop runs against your Ollama server, with the same
 vault tools, write confirmations, and Plan Mode. The gate is the *model*, not
 the provider: Companion reads each model's metadata (`/api/show`) and only
-offers the agent when it reports **tool support** (llama3.1, qwen3, and similar
-families). Settings badges every detected model with its tools/thinking
+offers the agent when it reports **tool support**. Settings badges every detected model with its tools/thinking
 capabilities; if the selected model lacks tools the agent switches off with an
 explanatory notice rather than silently plain-chatting. A **reasoning
 indicator** in the composer lights up whenever the current backend thinks
@@ -155,8 +158,8 @@ matter to you:
 ## Memory feeds back in
 
 With session memory on (*Settings → Companion for Claude → Files & privacy → Session memory*,
-desktop only, default folder `Claude/Sessions`), Claude Code session transcripts
-are digested into per-session notes, and those digests are consolidated into one
+desktop only, default folder `Claude/Sessions`), sessions of the agents you select there
+(Claude Code, Codex, OpenCode) are digested into per-session notes, and those digests are consolidated into one
 evolving **"What Claude Knows"** note.
 
 That note is not injected into every prompt. The agent instruction tells Claude
@@ -175,10 +178,12 @@ characters, oldest dropped first.
 | Setting | Default | Effect |
 |---|---|---|
 | Let Claude use vault tools | On | Enables the read-only loop. Off = plain chat with pre-attached context only. |
-| Allow write tools | On | Adds the 16 write tools when ontology is enabled. Calls ask first unless you grant access for the session. |
+| Allow write tools | On | Enables writes in Act mode. Calls ask first unless you grant access for the session. |
 | Max tool iterations per turn | 10 | Rounds of search/read/write before the model must answer. |
 | Web search tool | Off | Adds `web_search` (engine: DuckDuckGo keyless, or Brave with an API key). |
 | Web fetch tool | Off | Adds `web_fetch` — read one public page per explicit call. |
+| Provider web tools | Off | On the Anthropic API, the web tools turned on above run on the provider's servers instead, and Claude cites its sources as links. The provider bills the searches. This applies to standing orders too, so they can run billed searches while no one is watching. |
+| Progress notes between tool calls | Off | On the Anthropic API, asks Claude for a short note before each tool call. Shown reasoning replaces the notes. A model that does not support them rejects the request. |
 
 Plan Mode has no setting — it's the Plan segment of the Ask / Plan / Act mode
 control in the composer, per conversation.

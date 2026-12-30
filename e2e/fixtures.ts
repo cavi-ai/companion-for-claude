@@ -95,10 +95,7 @@ async function buildRig(): Promise<Rig> {
 
 export const test = base.extend<{ _scenarioOwnership: void }, { rig: Rig }>({
   _scenarioOwnership: [async ({ rig }, use) => { try { await use(); } finally { await rig.close(); } }, { auto: true }],
-  rig: [async ({}, use) => {
-    const rig = await buildRig();
-    await use(rig);
-  }, { scope: "worker" }],
+  rig: [async ({}, use) => { await use(await buildRig()); }, { scope: "worker" }],
 });
 
 export { expect, dismissSettingsSurface };

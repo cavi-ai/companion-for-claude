@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  migrateResearchModel, researchCoordinatorMode, researchModelChip, researchModelOptions, RESEARCH_MODELS,
+  researchCoordinatorMode, researchModelChip, researchModelOptions, RESEARCH_MODELS,
 } from "../../src/research/researchModel";
 
 describe("researchCoordinatorMode", () => {
@@ -8,30 +8,6 @@ describe("researchCoordinatorMode", () => {
     expect(researchCoordinatorMode(m)).toBe(mode);
   });
   it("covers every model", () => expect(RESEARCH_MODELS).toHaveLength(4));
-});
-
-describe("migrateResearchModel", () => {
-  it("narrator wins over reranker", () => {
-    expect(migrateResearchModel({ intelligenceNarrator: "local", discoveryReranker: "claude" })).toBe("local");
-  });
-  it("skips current and falls to reranker", () => {
-    expect(migrateResearchModel({ intelligenceNarrator: "current", discoveryReranker: "disabled" })).toBe("off");
-  });
-  it("ignores invalid values", () => {
-    expect(migrateResearchModel({ intelligenceNarrator: "bogus", discoveryReranker: "claude" })).toBe("claude");
-    expect(migrateResearchModel({ intelligenceNarrator: 3 })).toBeUndefined();
-  });
-  it("both current or absent -> undefined", () => {
-    expect(migrateResearchModel({ intelligenceNarrator: "current", discoveryReranker: "current" })).toBeUndefined();
-    expect(migrateResearchModel({})).toBeUndefined();
-    expect(migrateResearchModel(null)).toBeUndefined();
-  });
-  it("keeps an existing valid researchModel", () => {
-    expect(migrateResearchModel({ researchModel: "chat", intelligenceNarrator: "claude" })).toBeUndefined();
-  });
-  it("maps legacy over an invalid researchModel", () => {
-    expect(migrateResearchModel({ researchModel: "x", intelligenceNarrator: "claude" })).toBe("claude");
-  });
 });
 
 describe("researchModelChip", () => {

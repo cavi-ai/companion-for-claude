@@ -92,13 +92,13 @@ describe("curation_status metadata & filtering (PR-5.3)", () => {
     expect(parseSearchFilter({ curation_status: "archived" })).toBeNull();
   });
 
-  it("matches curation_status case-insensitively and excludes legacy notes only when explicitly filtered", () => {
-    const legacy = { type: "article" };
+  it("matches curation_status case-insensitively and excludes notes without it only when explicitly filtered", () => {
+    const unset = { type: "article" };
     const inbox = { type: "article", curation_status: "inbox" };
     const promoted = { type: "article", curation_status: "Promoted" };
 
-    expect(matchesSearchFilter(legacy, [], { type: "article" })).toBe(true);
-    expect(matchesSearchFilter(legacy, [], { curation_status: "inbox" })).toBe(false);
+    expect(matchesSearchFilter(unset, [], { type: "article" })).toBe(true);
+    expect(matchesSearchFilter(unset, [], { curation_status: "inbox" })).toBe(false);
     expect(matchesSearchFilter(inbox, [], { curation_status: "inbox" })).toBe(true);
     expect(matchesSearchFilter(promoted, [], { curation_status: "promoted" })).toBe(true);
     expect(matchesSearchFilter(promoted, [], { curation_status: "inbox" })).toBe(false);
@@ -124,8 +124,8 @@ describe("curation_status metadata & filtering (PR-5.3)", () => {
     const reEnrichedRejected = mergeSourceMarkdown(rejectedDoc, fm);
     expect(sourceProperties(reEnrichedRejected).curation_status).toBe("rejected");
 
-    const legacyDoc = "---\ntype: article\ntitle: A\n---\n\nBody\n";
-    const enrichedLegacy = mergeSourceMarkdown(legacyDoc, fm);
-    expect(sourceProperties(enrichedLegacy).curation_status).toBe("inbox");
+    const clipDoc = "---\ntype: article\ntitle: A\n---\n\nBody\n";
+    const enrichedClip = mergeSourceMarkdown(clipDoc, fm);
+    expect(sourceProperties(enrichedClip).curation_status).toBe("inbox");
   });
 });

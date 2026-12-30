@@ -45,7 +45,7 @@ export class MemoryView extends ItemView {
       .filter((f) => f.path.startsWith(`${dir}/`))
       .filter((f) => {
         const fm = this.app.metadataCache.getFileCache(f)?.frontmatter;
-        return fm != null && ("session_id" in fm || "claude-session" in fm);
+        return fm != null && "session_id" in fm;
       })
       .sort((a, b) => b.stat.mtime - a.stat.mtime);
   }
@@ -69,7 +69,7 @@ export class MemoryView extends ItemView {
       empty.createEl("p", {
         text: Platform.isMobile
           ? "Captured session digests will appear here after you add them from Companion on desktop."
-          : "Capture a Claude Code session to turn its transcript into a reusable memory note.",
+          : "Capture an agent session to turn its transcript into a reusable memory note.",
       });
       if (!Platform.isMobile) {
         const capture = empty.createEl("button", { text: "Capture a session" });
@@ -87,7 +87,7 @@ export class MemoryView extends ItemView {
       // Re-ingest re-reads the CLI transcript from disk — desktop-only.
       if (!Platform.isMobile) {
         const fm = this.app.metadataCache.getFileCache(f)?.frontmatter;
-        const sessionId = String(fm?.["session_id"] ?? fm?.["claude-session"] ?? "");
+        const sessionId = String(fm?.["session_id"] ?? "");
         const reBtn = row.createEl("button", { cls: "cc-action", attr: { "aria-label": "Re-ingest", title: "Re-ingest" } });
         setIcon(reBtn, "refresh-cw");
         reBtn.addEventListener("click", () => void this.plugin.memory().reingestSession(sessionId));

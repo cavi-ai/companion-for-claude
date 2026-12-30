@@ -47,6 +47,41 @@ describe("keywordVaultSearch", () => {
     expect(hits.map((h) => h.path)).toEqual(["b.md"]);
     expect(readSpy).not.toHaveBeenCalledWith(expect.objectContaining({ path: "a.md" }));
   });
+
+  it("does not read a note moved out of scope while another note is being indexed", async () => {
+    const app = new App();
+    app.vault.seed("Project/first.md", "apple");
+    const moved = app.vault.seed("Project/second.md", "apple");
+    const read = vi.spyOn(app.vault, "cachedRead").mockImplementationOnce(async () => {
+      await app.fileManager.renameFile(moved, "Outside/second.md");
+      app.vault.trigger("rename", moved, "Project/second.md");
+      return "apple";
+    });
+
+    const hits = await keywordVaultSearch(app, "apple", null, (path) => path.startsWith("Project/"));
+    expect(hits.map(({ path }) => path)).toEqual(["Project/first.md"]);
+    expect(read).not.toHaveBeenCalledWith(moved);
+  });
+
+  it.each(["first", "second"])("drops the %s hit moved out of scope while a snippet is being read", async (name) => {
+    const app = new App();
+    const first = app.vault.seed("Project/first.md", "apple apple");
+    const second = app.vault.seed("Project/second.md", "apple");
+    await keywordVaultSearch(app, "apple");
+    const moved = name === "first" ? first : second;
+    const path = moved.path;
+    const read = app.vault.cachedRead.bind(app.vault);
+    vi.spyOn(app.vault, "cachedRead").mockImplementation(async (file) => {
+      if (file === second) {
+        await app.fileManager.renameFile(moved, `Outside/${name}.md`);
+        app.vault.trigger("rename", moved, path);
+      }
+      return read(file);
+    });
+
+    const hits = await keywordVaultSearch(app, "apple", null, (notePath) => notePath.startsWith("Project/"));
+    expect(hits.map((hit) => hit.path)).toEqual([name === "first" ? second.path : first.path]);
+  });
 });
 
 describe("fuseKeywordAndSemantic", () => {

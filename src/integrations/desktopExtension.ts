@@ -3,17 +3,19 @@
 // Node. The proxy reads the bridge address and token from a user-only
 // connection file Companion writes outside the vault, so installing asks for
 // nothing and a changed token or port is picked up without reinstalling. It
-// answers the MCP handshake itself, so Claude Desktop keeps it connected while
+// answers MCP discovery itself, so Claude Desktop keeps it connected while
 // Obsidian is closed, and opens Obsidian when a vault tool is called. Pure.
 
 import { strToU8, zipSync } from "fflate";
 import { REPOSITORY_URL } from "../project";
+import { MCP_META, MCP_PROTOCOL_VERSION, RPC } from "../mcp/protocol";
 import { isRecord } from "../records";
 import { COMPANION_APP_DIR, companionDataDir } from "./bridgePaths";
 import {
   BRIDGE_LAUNCH_OBSIDIAN_SOURCE,
   BRIDGE_LOOPBACK_CHECK_SOURCE,
   BRIDGE_PARSE_MESSAGES_SOURCE,
+  BRIDGE_REQUEST_HEADERS_SOURCE,
   bridgeDataDirExpression,
 } from "./bridgeClientSource";
 import type { DesktopPlatform } from "./desktop";
@@ -22,7 +24,7 @@ import type { DesktopPlatform } from "./desktop";
 export const EXTENSION_FILE_NAME = "companion-obsidian-vault.mcpb";
 export const EXTENSION_NAME = "companion-obsidian-vault";
 /** Version of the proxy and manifest; raise it when either changes so Claude Desktop offers the update. */
-export const EXTENSION_VERSION = "1.2.0";
+export const EXTENSION_VERSION = "1.3.0";
 const CONNECTION_FILE = "bridge.json";
 /** The last tool list the bridge served, kept beside the connection file for starts while Obsidian is closed. */
 const TOOLS_FILE = "tools.json";
@@ -76,8 +78,8 @@ export function connectionFileBody(url: string, token: string, vault?: Connectio
 
 /**
  * The connection file when it names this vault, else null: missing, unreadable,
- * another vault's, or written before files named their vault. Only a Connect
- * action claims a file for a vault.
+ * another vault's, or one that names no vault. Only a Connect action claims a
+ * file for a vault.
  */
 function ownedConnection(source: string | null, vault: ConnectionVault): Record<string, unknown> | null {
   if (!source?.trim()) return null;
@@ -109,17 +111,20 @@ export function refreshedConnectionBody(source: string | null, url: string, toke
 
 /** MCP over stdio to Companion's loopback HTTP bridge. Runs under plain `node`; uses only built-ins. */
 export const PROXY_SOURCE = String.raw`"use strict";
-// Companion for Claude: MCP over stdio to Companion's vault bridge in Obsidian. The handshake is answered here, so the
+// Companion for Claude: MCP over stdio to Companion's vault bridge in Obsidian. Discovery is answered here, so the
 // server stays connected while Obsidian is closed; calling a vault tool opens Obsidian and waits for its bridge.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
+const { setTimeout: delay } = require("node:timers/promises");
 const FOLDER = ${bridgeDataDirExpression(COMPANION_APP_DIR)};
 // An agent CLI registered for one vault passes that vault's connection file; Claude Desktop passes none.
 const CONNECTION_FILE = process.argv[2] ? path.resolve(process.argv[2]) : path.join(FOLDER, "${CONNECTION_FILE}");
 const TOOLS_FILE = path.join(path.dirname(CONNECTION_FILE), "${TOOLS_FILE}");
+const VERSION = "${MCP_PROTOCOL_VERSION}";
+const META = ${JSON.stringify(MCP_META)};
 const SERVER_INFO = { name: "obsidian-vault", version: "${EXTENSION_VERSION}" };
 const CONNECT_HINT = "In Obsidian, open Companion's Desktop integrations and click Connect Claude Desktop.";
 const LAUNCH_WAIT_MS = 30000;
@@ -129,33 +134,34 @@ class Unavailable extends Error {
 }
 let connection = null;
 let connectionInvalidReason = null;
-let ready = false;
-let session = null;
-let opening = null;
 let launching = null;
 let servedFromCache = false;
-let clientInit = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-desktop", version: "0" } };
+// Ids of the open subscriptions/listen requests that asked for tool list changes.
+const toolListeners = new Set();
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
+const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 ${BRIDGE_LOOPBACK_CHECK_SOURCE}
 function readConnection() {
   const value = readJson(CONNECTION_FILE);
   const hasFields = value && typeof value.url === "string" && typeof value.token === "string" && value.url && value.token;
   if (hasFields && !isLoopbackBridgeUrl(value.url)) {
     connectionInvalidReason = "non-loopback";
-    ready = false;
-    session = null;
     connection = null;
     return null;
   }
   connectionInvalidReason = null;
-  const next = hasFields ? value : null;
-  if (!next || !connection || next.url !== connection.url || next.token !== connection.token) { ready = false; session = null; }
-  connection = next;
+  connection = hasFields ? value : null;
   return connection;
 }
-const out = (message) => process.stdout.write(JSON.stringify(message) + "\n");
-const reply = (id, result) => out({ jsonrpc: "2.0", id, result });
-const fail = (id, message) => out({ jsonrpc: "2.0", id, error: { code: -32000, message } });
+// Cancellation stops pending retries and suppresses replies to cancelled requests.
+const inFlight = new Map();
+const out = (message) => {
+  if (inFlight.get(message.id)?.signal.aborted) return;
+  process.stdout.write(JSON.stringify(message) + "\n");
+};
+const reply = (id, result) => out({ jsonrpc: "2.0", id, result: { resultType: "complete", ...result, _meta: { [META.serverInfo]: SERVER_INFO } } });
+const fail = (id, code, message, data) => out({ jsonrpc: "2.0", id, error: { code, message, data } });
+const UNCACHED = { ttlMs: 0, cacheScope: "private" };
 function saveTools(tools) {
   try {
     fs.mkdirSync(path.dirname(TOOLS_FILE), { recursive: true });
@@ -171,11 +177,9 @@ async function post(message) {
     }
     throw new Unavailable("Companion's connection file is missing. " + CONNECT_HINT, "missing");
   }
-  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer " + connection.token };
-  if (session) headers["mcp-session-id"] = session;
   let response;
   try {
-    response = await fetch(connection.url, { method: "POST", headers, body: JSON.stringify(message) });
+    response = await fetch(connection.url, { method: "POST", headers: requestHeaders(message, connection.token), body: JSON.stringify(message) });
   } catch {
     throw new Unavailable("Obsidian is closed or Companion's vault bridge is off (" + connection.url + "). Open Obsidian with Companion's vault bridge turned on.", "closed");
   }
@@ -183,71 +187,57 @@ async function post(message) {
     await response.text();
     throw new Unavailable("Companion's vault bridge rejected the token. " + CONNECT_HINT, "token");
   }
-  const id = response.headers.get("mcp-session-id");
-  if (id) session = id;
   return response;
 }
+${BRIDGE_REQUEST_HEADERS_SOURCE}
 ${BRIDGE_PARSE_MESSAGES_SOURCE}
-async function openSession() {
-  session = null;
-  const response = await post({ jsonrpc: "2.0", id: "companion-init", method: "initialize", params: clientInit });
-  await response.text();
-  if (!response.ok) throw new Unavailable("Companion's vault bridge answered HTTP " + response.status + ".", "http");
-  await (await post({ jsonrpc: "2.0", method: "notifications/initialized" })).text();
-  ready = true;
-  // The client was given the saved tool list; have it ask the running bridge again.
-  if (servedFromCache) { servedFromCache = false; out({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }); }
+function notifyToolListeners() {
+  for (const id of toolListeners) out({ jsonrpc: "2.0", method: "notifications/tools/list_changed", params: { _meta: { [META.subscriptionId]: id } } });
 }
-function ensureSession() {
-  if (ready) return Promise.resolve();
-  opening = opening || openSession().finally(() => { opening = null; });
-  return opening;
-}
-async function request(message) {
-  await ensureSession();
-  let response = await post(message);
-  // The bridge forgets sessions when Obsidian restarts; open a new one and retry once.
-  if (response.status === 404) {
-    await response.text();
-    ready = false;
-    await ensureSession();
-    response = await post(message);
-  }
-  if (!response.ok) {
-    await response.text();
-    throw new Unavailable("Companion's vault bridge answered HTTP " + response.status + ".", "http");
-  }
+async function request(message, signal) {
+  signal.throwIfAborted();
+  const response = await post(message);
   const messages = await parseMessages(response);
+  signal.throwIfAborted();
   const answer = messages.find((m) => m && m.id === message.id);
-  if (!answer) throw new Unavailable("Companion's vault bridge sent no answer.", "http");
+  if (!answer) {
+    throw new Unavailable(response.ok ? "Companion's vault bridge sent no answer." : "Companion's vault bridge answered HTTP " + response.status + ".", "http");
+  }
+  // The client was given the saved tool list; have it ask the running bridge again.
+  if (servedFromCache) {
+    servedFromCache = false;
+    if (message.method !== "tools/list") notifyToolListeners();
+  }
   return answer;
 }
-async function attempt(message) {
+async function attempt(message, signal) {
   try {
-    return await request(message);
+    return await request(message, signal);
   } catch (error) {
+    signal.throwIfAborted();
     if (!(error instanceof Unavailable)) throw error;
     // The port or token may have changed since the connection file was read.
     const before = connection ? connection.url + " " + connection.token : null;
     readConnection();
     if (!connection || connection.url + " " + connection.token === before) throw error;
-    return request(message);
+    return request(message, signal);
   }
 }
 ${BRIDGE_LAUNCH_OBSIDIAN_SOURCE}
-async function reachBridge(message) {
+async function reachBridge(message, signal) {
   try {
-    return await attempt(message);
+    return await attempt(message, signal);
   } catch (error) {
+    signal.throwIfAborted();
     if (!(error instanceof Unavailable) || error.reason !== "closed") throw error;
     launching = launching || launchObsidian(connection && connection.vault).finally(() => { launching = null; });
     if (!(await launching)) throw new Unavailable("Obsidian could not be opened. Open Obsidian with Companion's vault bridge turned on.", "closed");
     const deadline = Date.now() + LAUNCH_WAIT_MS;
     let last = error;
     while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+      await delay(RETRY_MS, undefined, { signal });
       readConnection();
-      try { return await request(message); } catch (next) {
+      try { return await request(message, signal); } catch (next) {
         if (!(next instanceof Unavailable)) throw next;
         last = next;
       }
@@ -256,64 +246,93 @@ async function reachBridge(message) {
   }
 }
 const EMPTY = { "prompts/list": { prompts: [] }, "resources/list": { resources: [] }, "resources/templates/list": { resourceTemplates: [] } };
-async function handle(message) {
-  if (!message || typeof message !== "object") return;
+/** Answers a request that is not at the served revision and returns true; false when it may be handled. */
+function refused({ id, method, params }) {
+  const meta = isRecord(params) && isRecord(params._meta) ? params._meta : {};
+  const declared = meta[META.protocolVersion];
+  // An initialize request names its version in params instead of _meta.
+  const requested = declared === undefined && method === "initialize" ? params && params.protocolVersion : declared;
+  if (typeof requested === "string" && requested !== VERSION) {
+    fail(id, ${RPC.UNSUPPORTED_PROTOCOL_VERSION}, "Unsupported protocol version", { supported: [VERSION], requested });
+  } else if (method === "initialize") {
+    fail(id, ${RPC.METHOD_NOT_FOUND}, "Method not found: initialize. This server supports protocol version " + VERSION + ".");
+  } else if (typeof declared !== "string" || !isRecord(meta[META.clientCapabilities])) {
+    fail(id, ${RPC.INVALID_PARAMS}, "_meta requires '" + META.protocolVersion + "' and '" + META.clientCapabilities + "'");
+  } else return false;
+  return true;
+}
+async function handle(message, signal) {
   const { id, method } = message;
-  if (id === undefined || id === null) return; // client notifications concern the handshake answered here
-  if (method === "initialize") {
-    const params = message.params || {};
-    clientInit = {
-      protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : clientInit.protocolVersion,
-      capabilities: {},
-      clientInfo: params.clientInfo || clientInit.clientInfo,
-    };
+  if (refused(message)) return;
+  if (method === "server/discover") {
     return reply(id, {
-      protocolVersion: clientInit.protocolVersion,
+      supportedVersions: [VERSION],
       capabilities: { tools: { listChanged: true }, resources: { subscribe: false, listChanged: false }, prompts: { listChanged: false } },
-      serverInfo: SERVER_INFO,
+      ...UNCACHED,
     });
   }
-  if (method === "ping") return reply(id, {});
+  if (method === "subscriptions/listen") {
+    const wanted = message.params.notifications || {};
+    const notifications = wanted.toolsListChanged === true ? { toolsListChanged: true } : {};
+    out({ jsonrpc: "2.0", method: "notifications/subscriptions/acknowledged", params: { _meta: { [META.subscriptionId]: id }, notifications } });
+    if (notifications.toolsListChanged) toolListeners.add(id);
+    return;
+  }
   if (method === "tools/list") {
     try {
-      const answer = await attempt(message);
+      const answer = await attempt(message, signal);
       if (answer.result && Array.isArray(answer.result.tools)) saveTools(answer.result.tools);
       return out(answer);
     } catch (error) {
       if (!(error instanceof Unavailable)) throw error;
       const saved = readJson(TOOLS_FILE);
       servedFromCache = true;
-      return reply(id, { tools: Array.isArray(saved) ? saved : [] });
+      return reply(id, { tools: Array.isArray(saved) ? saved : [], ...UNCACHED });
     }
   }
   if (method === "tools/call") {
     try {
-      return out(await reachBridge(message));
+      return out(await reachBridge(message, signal));
     } catch (error) {
       if (!(error instanceof Unavailable)) throw error;
       return reply(id, { content: [{ type: "text", text: error.message }], isError: true });
     }
   }
   try {
-    return out(await attempt(message));
+    return out(await attempt(message, signal));
   } catch (error) {
     if (!(error instanceof Unavailable)) throw error;
-    return EMPTY[method] ? reply(id, EMPTY[method]) : fail(id, error.message);
+    return EMPTY[method] ? reply(id, { ...EMPTY[method], ...UNCACHED }) : fail(id, ${RPC.INTERNAL_ERROR}, error.message);
   }
 }
 const pending = new Set();
 const input = readline.createInterface({ input: process.stdin });
 input.on("line", (line) => {
   if (!line.trim()) return;
-  let parsed;
-  try { parsed = JSON.parse(line); } catch { return out({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }); }
-  for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
-    const task = handle(message).catch((error) => {
-      if (message && message.id !== undefined && message.id !== null) fail(message.id, String((error && error.message) || error));
-    });
-    pending.add(task);
-    task.finally(() => pending.delete(task));
+  let message;
+  try { message = JSON.parse(line); } catch { return fail(undefined, ${RPC.PARSE_ERROR}, "Parse error"); }
+  if (!isRecord(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string" || message.method.length === 0) {
+    return fail(undefined, ${RPC.INVALID_REQUEST}, "Invalid request");
   }
+  const { id, method } = message;
+  if (id === undefined) {
+    if (method === "notifications/cancelled") {
+      const target = message.params?.requestId;
+      inFlight.get(target)?.abort();
+      toolListeners.delete(target);
+    }
+    return;
+  }
+  if ((typeof id !== "string" && typeof id !== "number") || inFlight.has(id)) {
+    return fail(undefined, ${RPC.INVALID_REQUEST}, "Invalid request id");
+  }
+  const controller = new AbortController();
+  inFlight.set(id, controller);
+  const task = handle(message, controller.signal).catch((error) => {
+    if (!controller.signal.aborted) fail(id, ${RPC.INTERNAL_ERROR}, String((error && error.message) || error));
+  });
+  pending.add(task);
+  task.finally(() => { pending.delete(task); inFlight.delete(id); });
 });
 input.on("close", () => { Promise.allSettled([...pending]).then(() => process.exit(0)); });
 `;
@@ -344,27 +363,4 @@ export function buildExtensionBundle(version: string, mtime = new Date("2026-01-
     "manifest.json": strToU8(`${JSON.stringify(extensionManifest(version), null, 2)}\n`),
     "server/index.js": strToU8(PROXY_SOURCE),
   }, { level: 6, mtime });
-}
-
-/**
- * claude_desktop_config.json without the `obsidian-vault` entry earlier Companion
- * versions wrote (npx mcp-remote to the loopback bridge, token in its args).
- * Null when there is no such entry or the file is not a JSON object: a config
- * Companion did not write is never touched.
- */
-export function withoutLegacyBridgeEntry(source: string | null): string | null {
-  if (!source?.trim()) return null;
-  let root: unknown;
-  try {
-    root = JSON.parse(source) as unknown;
-  } catch {
-    return null;
-  }
-  if (!isRecord(root) || !isRecord(root.mcpServers)) return null;
-  const entry = root.mcpServers["obsidian-vault"];
-  if (!isRecord(entry) || entry.command !== "npx" || !Array.isArray(entry.args)) return null;
-  const args = entry.args.filter((arg): arg is string => typeof arg === "string");
-  if (!args.includes("mcp-remote") || !args.some((arg) => /^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(arg))) return null;
-  const { ["obsidian-vault"]: _removed, ...servers } = root.mcpServers;
-  return `${JSON.stringify({ ...root, mcpServers: servers }, null, 2)}\n`;
 }

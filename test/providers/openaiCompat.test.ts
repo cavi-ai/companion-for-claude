@@ -61,6 +61,20 @@ describe("OpenAICompatProvider — complete", () => {
   });
 });
 
+describe("OpenAICompatProvider — no chosen model", () => {
+  it("asks for a model instead of sending a request without one", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const provider = new OpenAICompatProvider("http://x", " ", "");
+    const errors: string[] = [];
+    await provider.stream(req, { onText: () => {}, onError: (e) => errors.push(e.message) });
+    expect(errors).toEqual([expect.stringMatching(/^No endpoint model selected/)]);
+    await expect(provider.complete(req)).rejects.toThrow(/^No endpoint model selected/);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(requestUrlMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("OpenAICompatProvider — stream", () => {
   function sseResponse(chunks: string[]): Response {
     const encoded = chunks.map((c) => new TextEncoder().encode(c));
@@ -107,6 +121,12 @@ describe("OpenAICompatProvider — stream", () => {
 });
 
 describe("OpenAICompatProvider — embed + models", () => {
+  it("asks for an embedding model instead of sending a request without one", async () => {
+    requestUrlMock.mockReset();
+    await expect(new OpenAICompatProvider("http://x", "m", "").embed(" ", ["a"])).rejects.toThrow(/^No embedding model selected/);
+    expect(requestUrlMock).not.toHaveBeenCalled();
+  });
+
   it("returns one vector per input", async () => {
     requestUrlMock.mockResolvedValue({ status: 200, json: { data: [{ embedding: [0.1] }, { embedding: [0.2] }] } });
     const out = await new OpenAICompatProvider("http://x", "m", "").embed("emb-model", ["a", "b"]);
@@ -117,6 +137,11 @@ describe("OpenAICompatProvider — embed + models", () => {
   it("throws when the server returns fewer vectors than inputs", async () => {
     requestUrlMock.mockResolvedValue({ status: 200, json: { data: [{ embedding: [0.1] }] } });
     await expect(new OpenAICompatProvider("http://x", "m", "").embed("e", ["a", "b"])).rejects.toThrow(/no embeddings/);
+  });
+
+  it("keeps valid endpoint IDs once even when a response mixes repeated and malformed entries", async () => {
+    requestUrlMock.mockResolvedValueOnce({ status: 200, json: { data: [{ id: " id:1 " }, null, { id: 1 }, { id: "id:1" }, { id: "id:2" }] } });
+    await expect(new OpenAICompatProvider("http://x", "m", "").listModels()).resolves.toEqual(["id:1", "id:2"]);
   });
 
   it("lists model ids for the settings dropdown", async () => {

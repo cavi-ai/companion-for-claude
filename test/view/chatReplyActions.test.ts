@@ -48,6 +48,16 @@ describe("chat reply actions and provenance", () => {
     expect(list.querySelectorAll("button").filter(button => button.getAttribute("aria-label") === "Copy")).toHaveLength(1);
   });
 
+  it.each([
+    ["Partial", "Select Regenerate to try again, or rephrase the question."],
+    ["", "Rephrase the question and send it again, or pick another model."],
+  ])("shows the refusal notice again for a reloaded declined reply %j", (content, action) => {
+    const { transcript, list, chat } = harness();
+    chat.messages = [{ role: "user", content: "Question" }, { role: "assistant", content, refusal: { category: "cyber", explanation: "Declined." } }];
+    for (const message of chat.messages) transcript.renderStoredMessage(message);
+    expect(list.querySelectorAll(".cc-agent-notice").map((element) => element.textContent)).toEqual([`The model declined this request (category: cyber). Declined. ${action}`]);
+  });
+
   it("updates the user source label while a previous assistant answer remains visible", () => {
     const { transcript, list } = harness();
     transcript.renderStoredMessage({ role: "user", content: "Summarize", contextSources: ["active note: Original.md"] });
@@ -89,7 +99,7 @@ describe("chat reply actions and provenance", () => {
     expect(list.querySelector(".cc-context-note")?.textContent).toContain("Notes/Original.md");
   });
 
-  it("does not invent source context for legacy messages", () => {
+  it("does not invent source context for messages without a snapshot", () => {
     const { transcript, list } = harness();
     transcript.renderStoredMessage({ role: "user", content: "Old request" });
     expect(list.querySelector(".cc-context-note")?.textContent).toBe("Context details unavailable");

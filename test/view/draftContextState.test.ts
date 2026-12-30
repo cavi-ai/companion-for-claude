@@ -84,7 +84,7 @@ describe("draft context state", () => {
     expect(restored.attachedMedia).toEqual([{ kind: "pdf", label: "Paper", path: "Notes/paper.pdf", mime: "application/pdf" }]);
   });
 
-  it("omits unchanged defaults from legacy-compatible empty state", () => {
+  it("omits unchanged defaults from empty state", () => {
     expect(draftContextState(composer(), OFF)).toEqual({});
   });
 

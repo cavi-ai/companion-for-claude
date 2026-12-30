@@ -11,6 +11,7 @@ export type CliEvent =
   | { kind: "toolResult"; id: string; content: string; isError: boolean }
   | { kind: "usage"; usage: TokenUsage }
   | { kind: "retry"; attempt: number; error: string }
+  | { kind: "notice"; text: string }
   | { kind: "result"; subtype: string; text: string; sessionId: string; usage?: TokenUsage; costUsd?: number; stopReason?: string; isError: boolean };
 
 type Json = Record<string, unknown>;

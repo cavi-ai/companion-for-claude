@@ -85,7 +85,7 @@ describe("conversation draft view state", () => {
     expect(input.value).toBe("");
   });
 
-  it("leaves the current draft alone when legacy state has no draft snapshot", () => {
+  it("leaves the current draft alone when view state has no draft snapshot", () => {
     const { input, drafts } = fixture();
     input.value = "Current question";
     drafts.restore({ conversationId: "a" }, "a");

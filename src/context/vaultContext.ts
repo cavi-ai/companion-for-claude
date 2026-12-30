@@ -155,7 +155,7 @@ export async function gatherContext(
   //    when no semantic retriever is wired or the local index is unavailable.
   if (toggles.searchVault && userQuery.trim().length > 0 && budget > 0) {
     const exclude = activeFile instanceof TFile ? activeFile.path : null;
-    const keyword = (await keywordVaultSearch(app, userQuery, exclude, searchScope)).slice(0, settings.maxContextNotes);
+    const keyword = (await keywordVaultSearch(app, userQuery, exclude, searchScope, (rank) => rank < settings.maxContextNotes)).slice(0, settings.maxContextNotes);
     let semantic: { path: string; text: string }[] = [];
     if (semanticSearch) {
       try {

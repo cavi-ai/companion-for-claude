@@ -1,7 +1,7 @@
 // Pure vector math + hybrid fusion for semantic retrieval. No Obsidian, no IO.
 
 /** Cosine similarity in [-1, 1]; 0 if either vector is empty/zero. */
-export function cosineSimilarity(a: number[], b: number[]): number {
+export function cosineSimilarity(a: ArrayLike<number>, b: ArrayLike<number>): number {
   const n = Math.min(a.length, b.length);
   let dot = 0;
   let na = 0;

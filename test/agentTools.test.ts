@@ -109,8 +109,6 @@ describe("write classification from each tool's definition", () => {
       "research_claim_link",
       "research_outline_generate",
     ]);
-    expect(names).not.toContain("research_evidence_create");
-    expect(names).not.toContain("research_outline_create");
   });
 });
 
@@ -249,7 +247,7 @@ describe("tools that are switched off", () => {
     const tools = new VaultTools(new App() as never, { allowWrites: true, defaultFolder: "Claude", webSearch: async () => "" });
     expect(tools.unavailable("web_search")).toBeUndefined();
     expect(tools.unavailable("note_create")).toBeUndefined();
-    expect(tools.unavailable("research_evidence_create")).toBeUndefined();
+    expect(tools.unavailable("research_evidence_capture")).toBeUndefined();
   });
 
   it("keep the research wording for an unknown research tool", async () => {

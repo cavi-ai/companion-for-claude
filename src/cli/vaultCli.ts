@@ -7,9 +7,11 @@ import {
   BRIDGE_LAUNCH_OBSIDIAN_SOURCE,
   BRIDGE_LOOPBACK_CHECK_SOURCE,
   BRIDGE_PARSE_MESSAGES_SOURCE,
+  BRIDGE_REQUEST_HEADERS_SOURCE,
   bridgeDataDirExpression,
 } from "../integrations/bridgeClientSource";
 import type { DesktopPlatform } from "../integrations/desktop";
+import { MCP_META, MCP_PROTOCOL_VERSION, RPC } from "../mcp/protocol";
 
 export { companionDataDir };
 
@@ -250,19 +252,21 @@ ${BRIDGE_LAUNCH_OBSIDIAN_SOURCE}
 
 ${BRIDGE_PARSE_MESSAGES_SOURCE}
 
-function createClient(conn) {
-  let session = null;
+${BRIDGE_REQUEST_HEADERS_SOURCE}
 
-  async function post(message) {
-    const headers = {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      authorization: "Bearer " + conn.token,
-    };
-    if (session) headers["mcp-session-id"] = session;
+const PROTOCOL_VERSION = "${MCP_PROTOCOL_VERSION}";
+const REQUEST_META = {
+  "${MCP_META.protocolVersion}": PROTOCOL_VERSION,
+  "${MCP_META.clientInfo}": { name: "companion-vault-cli", version: "1.0.0" },
+  "${MCP_META.clientCapabilities}": {},
+};
+
+function createClient(conn) {
+  async function rpc(method, params, id) {
+    const message = { jsonrpc: "2.0", id, method, params: { ...params, _meta: REQUEST_META } };
     let response;
     try {
-      response = await fetch(conn.url, { method: "POST", headers, body: JSON.stringify(message) });
+      response = await fetch(conn.url, { method: "POST", headers: requestHeaders(message, conn.token), body: JSON.stringify(message) });
     } catch {
       throw new CliError("Obsidian is closed or Companion's MCP bridge is unreachable (" + conn.url + ").", "UNREACHABLE", 2);
     }
@@ -270,65 +274,26 @@ function createClient(conn) {
       await response.text();
       throw new CliError("Companion's MCP bridge rejected the credentials.", "UNAUTHORIZED", 2);
     }
-    const sid = response.headers.get("mcp-session-id");
-    if (sid) session = sid;
-    return response;
+    const messages = await parseMessages(response);
+    const answer = messages.find((m) => m && m.jsonrpc === "2.0" && m.id === id);
+    if (answer) return answer;
+    if (!response.ok) throw new CliError("Bridge returned HTTP " + response.status + ".", "HTTP_ERROR", 2);
+    throw new CliError("Bridge sent no JSON-RPC response.", "BAD_RESPONSE", 2);
   }
 
-  async function init() {
-    session = null;
-    const protocolVersion = "2025-06-18";
-    const response = await post({
-      jsonrpc: "2.0",
-      id: "cv-init",
-      method: "initialize",
-      params: {
-        protocolVersion,
-        capabilities: {},
-        clientInfo: { name: "companion-vault-cli", version: "1.0.0" },
-      },
-    });
-    if (!response.ok) {
-      await response.text();
-      throw new CliError("Bridge initialize failed with HTTP " + response.status + ".", "HTTP_ERROR", 2);
-    }
-    const messages = await parseMessages(response);
-    const answer = messages.find((m) => m && m.id === "cv-init");
-    const { protocolVersion: negotiatedVersion, capabilities, serverInfo } = answer?.result ?? {};
+  async function discover() {
+    const { result, error } = await rpc("server/discover", {}, "cv-discover");
+    const serverInfo = result?._meta?.["${MCP_META.serverInfo}"];
     if (
-      answer?.jsonrpc !== "2.0" || answer.error !== undefined || negotiatedVersion !== protocolVersion ||
-      !capabilities || typeof capabilities !== "object" || Array.isArray(capabilities) ||
+      error !== undefined || !Array.isArray(result?.supportedVersions) || !result.supportedVersions.includes(PROTOCOL_VERSION) ||
       typeof serverInfo?.name !== "string" || typeof serverInfo.version !== "string"
     ) {
-      throw new CliError("Bridge sent no valid MCP initialize result.", "BAD_RESPONSE", 2);
-    }
-    const ack = await post({ jsonrpc: "2.0", method: "notifications/initialized" });
-    await ack.text();
-    if (ack.status !== 202) {
-      throw new CliError("Bridge initialized notification failed with HTTP " + ack.status + ".", "HTTP_ERROR", 2);
+      throw new CliError("Bridge sent no valid MCP discovery result.", "BAD_RESPONSE", 2);
     }
     return serverInfo;
   }
 
-  async function rpc(method, params, id) {
-    if (!session) await init();
-    let response = await post({ jsonrpc: "2.0", id, method, params });
-    if (response.status === 404) {
-      await response.text();
-      await init();
-      response = await post({ jsonrpc: "2.0", id, method, params });
-    }
-    if (!response.ok) {
-      await response.text();
-      throw new CliError("Bridge returned HTTP " + response.status + ".", "HTTP_ERROR", 1);
-    }
-    const messages = await parseMessages(response);
-    const answer = messages.find((m) => m && m.id === id);
-    if (!answer) throw new CliError("Bridge sent no JSON-RPC response.", "BAD_RESPONSE", 1);
-    return answer;
-  }
-
-  return { init, rpc };
+  return { discover, rpc };
 }
 
 async function withBridge(connPath, opts, fn) {
@@ -440,7 +405,7 @@ async function main() {
         return;
       }
       activeSecret = conn.token;
-      const serverInfo = await withBridge(connPath, opts, async (client) => client.init());
+      const serverInfo = await withBridge(connPath, opts, async (client) => client.discover());
       writeJson({
         ok: true,
         vault: conn.vault ?? null,
@@ -515,7 +480,7 @@ async function main() {
       if (command === "active") {
         const answer = await client.rpc("resources/read", { uri: "obsidian://active" }, 1);
         if (answer.error) {
-          if (answer.error.code === -32002) {
+          if (answer.error.code === ${RPC.INVALID_PARAMS}) {
             writeJson({ ok: false, code: "NO_ACTIVE_NOTE", message: "No active Markdown note in Obsidian." });
             process.exitCode = 2;
             return;
@@ -547,7 +512,7 @@ async function main() {
           ? answer.result.content.filter((c) => c && c.type === "text").map((c) => c.text).join("\n")
           : "";
         if (
-          answer.error?.code === -32601 ||
+          answer.error?.code === ${RPC.INVALID_PARAMS} ||
           /writes? (?:are |is )?disabled|allow writes/i.test(errMsg) ||
           /writes? (?:are |is )?disabled|allow writes/i.test(resultErrText)
         ) {

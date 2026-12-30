@@ -1,9 +1,9 @@
 // Optional feature setup and ontology loading. Connection never starts a wizard.
 
-import { normalizePath, TFile, type App } from "obsidian";
+import { normalizePath, type App } from "obsidian";
 import { CompanionNotice as Notice } from "../notice";
 import type { OntologyRegistry } from "../ontology/registry";
-import { planSeed, seedFiles } from "../ontology/seed";
+import { planSeed } from "../ontology/seed";
 import type { ProviderRouter } from "../providers/router";
 import { credentialSetupInputs, type SetupInputs } from "../providers/setupState";
 import type { SecretStore } from "../secrets/store";
@@ -44,32 +44,21 @@ export class Onboarding {
     if (this.ontologyReloadTimer !== null) window.clearTimeout(this.ontologyReloadTimer);
   }
 
-  /** Create missing default schema notes and upgrade unedited superseded ones (never overwrites edits), then reload and report. */
+  /** Create missing default schema notes (existing ones are never touched), then reload and report. */
   async seedOntology(): Promise<void> {
     const folder = normalizePath(this.settings.ontologyFolder);
     await ensureVaultFolder(this.app, folder);
-    const current = new Map<string, string | null>();
-    for (const f of seedFiles()) {
-      const file = this.app.vault.getAbstractFileByPath(normalizePath(`${folder}/${f.fileName}`));
-      current.set(f.fileName, file instanceof TFile ? await this.app.vault.read(file) : file ? "" : null);
-    }
+    const pathOf = (fileName: string): string => normalizePath(`${folder}/${fileName}`);
     let created = 0;
-    let upgraded = 0;
-    for (const w of planSeed((fileName) => current.get(fileName) ?? null)) {
-      const path = normalizePath(`${folder}/${w.fileName}`);
-      const file = this.app.vault.getAbstractFileByPath(path);
-      if (w.upgrade && file instanceof TFile) {
-        await this.app.vault.modify(file, w.content);
-        upgraded++;
-      } else if (!w.upgrade && !file) {
-        await this.app.vault.create(path, w.content);
-        created++;
-      }
+    for (const w of planSeed((fileName) => this.app.vault.getAbstractFileByPath(pathOf(fileName)) !== null)) {
+      const path = pathOf(w.fileName);
+      if (this.app.vault.getAbstractFileByPath(path)) continue;
+      await this.app.vault.create(path, w.content);
+      created++;
     }
     const result = await this.deps.ontology()?.load();
     const errors = result?.errors ?? [];
-    const changes = [created > 0 ? `seeded ${created}` : "", upgraded > 0 ? `upgraded ${upgraded}` : ""].filter(Boolean).join(", ");
-    new Notice(changes ? `Ontology: ${changes} type${created + upgraded === 1 ? "" : "s"} → ${folder}/` : "Ontology already seeded — nothing to do.");
+    new Notice(created > 0 ? `Ontology: seeded ${created} type${created === 1 ? "" : "s"} → ${folder}/` : "Ontology already seeded — nothing to do.");
     if (errors.length > 0) {
       new Notice(`Ontology has ${errors.length} schema error${errors.length === 1 ? "" : "s"} — check the console.`);
       console.warn("[Claude Companion] ontology schema errors:", errors);

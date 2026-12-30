@@ -343,7 +343,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   {
     name: "capture",
     aliases: ["memory", "session"],
-    description: "Capture a Claude Code session for this vault into memory",
+    description: "Capture an agent session for this vault into memory",
     kind: "action",
     action: "openSessionPicker",
   },

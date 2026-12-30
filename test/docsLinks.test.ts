@@ -18,7 +18,6 @@ async function fixture() {
   await put("README.md", "# Overview\n\n## Guides\n");
   await put("LICENSE", "MIT\n");
   await put("SECURITY.md", "# Security\n\n## Reporting\n");
-  await put("native-ios/Resources/Model.json", '{"repo":"example/model","revision":"fixed-revision"}\n');
   await put(".github/workflows/release-obsidian-plugin.yml", "name: Mirror\non: workflow_dispatch\n");
   await put("assets/research.png", "research image");
   await put("obsidian-plugin/assets/chat.png", "chat image");
@@ -31,12 +30,12 @@ describe("documentation links", () => {
   it("exports source-only test inputs byte for byte and refreshes them", async () => {
     const { root, put } = await fixture();
     const mirror = path.join(root, "mirror");
-    const inputs = ["native-ios/Resources/Model.json", ".github/workflows/release-obsidian-plugin.yml"];
+    const inputs = [".github/workflows/release-obsidian-plugin.yml"];
     await prepareReleaseDocs(root, mirror, "main");
     for (const input of inputs) {
       expect(await readFile(path.join(mirror, "test/fixtures/source-layout", input))).toEqual(await readFile(path.join(root, input)));
     }
-    await put(inputs[0], '{"repo":"example/model","revision":"updated-revision"}\n');
+    await put(inputs[0], "name: Updated mirror\non: workflow_dispatch\n");
     await prepareReleaseDocs(root, mirror, "main");
     expect(await readFile(path.join(mirror, "test/fixtures/source-layout", inputs[0]))).toEqual(await readFile(path.join(root, inputs[0])));
   });

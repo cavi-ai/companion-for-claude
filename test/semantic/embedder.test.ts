@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { OllamaEmbedder, embedderId, migrateEmbeddingEngine } from "../../src/semantic/embedder";
+import { OllamaEmbedder, embedderId } from "../../src/semantic/embedder";
 import { BUILTIN_EMBEDDING_MODEL, builtinIndexKey, builtinModelById } from "../../src/semantic/transformers/model";
 
 describe("embedderId", () => {
@@ -17,23 +17,6 @@ describe("embedderId", () => {
   it("custom is prefixed so it can never collide with an ollama model name", () => {
     expect(embedderId("custom", "nomic-embed-text", undefined, "nomic-embed-text")).toBe("custom:nomic-embed-text");
     expect(embedderId("custom", "x", undefined, "  ")).toBe("custom:default");
-  });
-});
-
-describe("migrateEmbeddingEngine", () => {
-  it("keeps a pre-engine semantic user on ollama (their working setup)", () => {
-    expect(migrateEmbeddingEngine({ semanticEnabled: true })).toBe("ollama");
-  });
-  it("undefined when semantic was never enabled — the builtin default applies", () => {
-    expect(migrateEmbeddingEngine({ semanticEnabled: false })).toBeUndefined();
-    expect(migrateEmbeddingEngine({})).toBeUndefined();
-  });
-  it("undefined when an engine is already stored — respect the user's choice", () => {
-    expect(migrateEmbeddingEngine({ embeddingEngine: "builtin", semanticEnabled: true })).toBeUndefined();
-    expect(migrateEmbeddingEngine({ embeddingEngine: "ollama", semanticEnabled: true })).toBeUndefined();
-  });
-  it("undefined for missing persisted settings (fresh install)", () => {
-    expect(migrateEmbeddingEngine(null)).toBeUndefined();
   });
 });
 

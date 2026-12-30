@@ -4,6 +4,7 @@ import { ClaudeCompanionSettingTab } from "../../src/settings";
 import { applyTiers } from "../../src/settingsItems/tiers";
 import { DEFAULT_SETTINGS } from "../../src/types";
 import { unavailableStore } from "../../src/secrets/store";
+import { reportedCatalogs } from "../fakes/modelCatalogs";
 import { fakeSemantic } from "../fakes/semantic";
 import type ClaudeCompanionPlugin from "../../src/main";
 
@@ -13,6 +14,7 @@ function stubPlugin(showAdvanced = false, overrides: Record<string, unknown> = {
   const plugin = {
     settings: { ...structuredClone(DEFAULT_SETTINGS), settingsShowAdvanced: showAdvanced, ...overrides },
     saveSettings: async () => {},
+    modelCatalogs: reportedCatalogs,
     router: () => ({
       chatProvider: () => ({ provider: { id: "anthropic", label: "Claude (Anthropic API)" }, model: "claude-test" }), providerLabel: () => "Claude API", 
       anthropic: { hasCredentials: () => true, test: async () => ({ ok: true, detail: "" }) },

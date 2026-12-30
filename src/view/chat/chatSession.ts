@@ -3,14 +3,14 @@
 import type { ChatControls } from "../../claude/chatControls";
 import type { ChatProject } from "../../projects/model";
 import type { ChatMessage } from "../../types";
-import type { TokenUsage } from "../../claude/sse";
-import { EMPTY_SESSION, type SessionUsage } from "../../usage/tokens";
+import { EMPTY_SESSION, type ReportedUsage, type SessionUsage } from "../../usage/tokens";
 import { ChatModeState, type ChatModeDeps } from "./chatMode";
 
 /** The in-flight turn and this chat's token usage. */
 export interface TurnState {
   lastBuffer: string;
-  turnUsage: TokenUsage | null;
+  /** One entry per request of the turn. */
+  turnUsage: ReportedUsage[];
   abort: AbortController | null;
   currentTurn: { conversationId: string; turnId: string } | null;
   session: SessionUsage;
@@ -29,7 +29,7 @@ export class ChatSession {
   writeGrant = false;
   /** The last prompt sent, for regenerate and edit-and-resend. */
   lastUserText = "";
-  readonly turn: TurnState = { lastBuffer: "", turnUsage: null, abort: null, currentTurn: null, session: { ...EMPTY_SESSION }, turnRenderUnsubscribe: null, unregisterCurrentTurn: null };
+  readonly turn: TurnState = { lastBuffer: "", turnUsage: [], abort: null, currentTurn: null, session: { ...EMPTY_SESSION }, turnRenderUnsubscribe: null, unregisterCurrentTurn: null };
   readonly mode: ChatModeState;
 
   constructor(modeDeps: ChatModeDeps) {

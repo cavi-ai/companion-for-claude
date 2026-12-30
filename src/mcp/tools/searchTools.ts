@@ -165,8 +165,6 @@ export class SearchTools {
           return meta !== null && matchesSearchFilter(meta.frontmatter, meta.tags, filter, lineageOf);
         }
       : undefined;
-    const keyword = await keywordVaultSearch(this.app, query, null, accept);
-
     // Semantic pass (when enabled + index built); degrades to keyword on failure.
     let semantic: { path: string; text: string }[] = [];
     if (this.opts.semantic) {
@@ -176,6 +174,9 @@ export class SearchTools {
         console.debug("Claude Companion: semantic search failed, falling back to keyword", e);
       }
     }
+    // A keyword hit ranked past the limit reaches the results only when it is also a semantic hit.
+    const semanticPaths = new Set(semantic.map((hit) => hit.path));
+    const keyword = await keywordVaultSearch(this.app, query, null, accept, (rank, path) => rank < limit || semanticPaths.has(path));
 
     if (keyword.length === 0 && semantic.length === 0) {
       if (terms.length === 0 && !this.opts.semantic) return { text: "No searchable terms in query.", structured: { results: [] } };

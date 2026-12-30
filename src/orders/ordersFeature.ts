@@ -4,12 +4,13 @@
 import { getAllTags, normalizePath, TFile, type App, type EventRef } from "obsidian";
 import { CompanionNotice as Notice } from "../notice";
 import type { ActivityStore } from "../activity/store";
-import { executeTool } from "../agent/tools";
+import { executeTool, withServerWebTools } from "../agent/tools";
 import { toolAccess, type ToolRunKind } from "../agent/toolAccess";
 import { providerTurnRunner, type AgentTurnRunner } from "../agent/loop";
 import type { InteractiveToolDeps } from "../cli/bridgeTools";
 import { stripFrontmatter } from "../markdown/frontmatter";
 import type { VaultTools } from "../mcp/vaultTools";
+import type { ModelCapabilities } from "../models/catalog";
 import type { ProviderRouter } from "../providers/router";
 import type { CompletionRequest } from "../providers/types";
 import { parseTemplateNote } from "../templates/promptTemplates";
@@ -31,6 +32,7 @@ export interface OrdersFeatureDeps {
   activity: () => ActivityStore;
   persist: () => Promise<void>;
   router: () => ProviderRouter;
+  modelCapabilitiesForRequest: (model: string) => Promise<ModelCapabilities>;
   composeSystemPrompt: (opts: { agent: boolean; plan: boolean }) => string;
   agentTools: () => VaultTools;
   cliTurnRunner: (opts: { conversationId: string; run: ToolRunKind; model: string; deps: InteractiveToolDeps; transcript: string }) => Promise<AgentTurnRunner>;
@@ -158,12 +160,16 @@ export class OrdersFeature {
       readNote: (path) => this.readVaultNote(path),
       runTurn: async (turn, proposeEdit) => {
         const model = caps.local ? providerModel : turn.model ?? providerModel;
+        const reported = provider.id === "anthropic" ? await this.deps.modelCapabilitiesForRequest(model) : undefined;
         const request: CompletionRequest = {
           system: this.deps.composeSystemPrompt({ agent: true, plan: false }),
           messages: [{ role: "user", content: turn.prompt }],
           model,
           maxTokens: this.settings.maxTokens,
-          ...(turn.tools.length > 0 ? { tools: turn.tools } : {}),
+          ...(reported ? { modelCapabilities: reported } : {}),
+          ...(turn.tools.length === 0 ? {}
+            : reported && this.settings.serverWebTools ? withServerWebTools(turn.tools, reported)
+            : { tools: turn.tools }),
         };
         const handlers = { onText: () => undefined };
         if (!caps.cli) {

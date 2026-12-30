@@ -103,6 +103,21 @@ describe("codexBackend.probe", () => {
     expect(await codexBackend.probe(run)).toEqual({ loggedIn: true, method: "ChatGPT" });
   });
 
+  it("names a required flag the CLI's help no longer lists, with the CLI version", async () => {
+    const help = [
+      "Usage: codex exec [OPTIONS] [PROMPT]", "", "Options:",
+      "  -c, --config <key=value>", "  -m, --model <MODEL>", "  -s, --sandbox <SANDBOX_MODE>", "  -C, --cd <DIR>",
+      "      --ignore-user-config", "      --ephemeral", "      --json", "  -h, --help",
+    ];
+    const run = (lines: string[]) => async (argv: string[]) =>
+      ({ stdout: argv.join(" ") === "exec --help" ? lines.join("\n") : "Logged in using ChatGPT\n", code: 0 });
+    expect(await codexBackend.probe(run(help), "0.162.1")).toEqual({ loggedIn: true, method: "ChatGPT" });
+    const status = await codexBackend.probe(run(help.filter((line) => !line.includes("--ignore-user-config"))), "0.163.0");
+    expect(status.loggedIn).toBe(false);
+    expect(status.problem).toContain("Codex 0.163.0");
+    expect(status.problem).toContain("--ignore-user-config");
+  });
+
   it("reports signed out on non-zero exit or unrecognized output", async () => {
     const run = async () => ({ stdout: "Not logged in\n", code: 0 });
     expect((await codexBackend.probe(run)).loggedIn).toBe(false);
@@ -120,12 +135,12 @@ describe("codexBackend metadata", () => {
 describe("codex completion argv", () => {
   it("uses '-' placeholder with no MCP config and supplies system+message via completionStdinPrompt", () => {
     const argv = codexBackend.buildCompletionArgv({ model: "m", cwd: "/v", message: "hi", systemPromptText: "sys" });
-    expect(argv).toEqual(["exec", "--json", "-C", "/v", "--sandbox", "read-only", "--ignore-user-config", "-m", "m", "-"]);
+    expect(argv).toEqual(["exec", "--json", "-C", "/v", "--sandbox", "read-only", "--ignore-user-config", "--ephemeral", "-m", "m", "-"]);
     expect(argv.join(" ")).not.toContain("mcp_servers");
     expect(codexBackend.completionStdinPrompt?.({ model: "m", cwd: "/v", message: "hi", systemPromptText: "sys" })).toBe("sys\n\nhi");
   });
   it("omits -m when no model and passes the bare message via stdin without a system prompt", () => {
-    expect(codexBackend.buildCompletionArgv({ model: "", cwd: "/v", message: "hi" })).toEqual(["exec", "--json", "-C", "/v", "--sandbox", "read-only", "--ignore-user-config", "-"]);
+    expect(codexBackend.buildCompletionArgv({ model: "", cwd: "/v", message: "hi" })).toEqual(["exec", "--json", "-C", "/v", "--sandbox", "read-only", "--ignore-user-config", "--ephemeral", "-"]);
     expect(codexBackend.completionStdinPrompt?.({ model: "", cwd: "/v", message: "hi" })).toBe("hi");
   });
 });

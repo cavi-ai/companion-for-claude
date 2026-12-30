@@ -21,12 +21,15 @@ export async function completeJsonWithRepair<T>(
   provider: Provider,
   completion: CompletionRequest,
   parse: (raw: string) => T,
+  assertActive?: () => void,
 ): Promise<RepairedCompletion<T>> {
+  assertActive?.();
   let raw = await provider.complete(completion);
   try {
     return { raw, response: parse(raw), repaired: false };
   } catch (error) {
     const feedback = error instanceof Error ? error.message : "The response did not match the required schema";
+    assertActive?.();
     raw = await provider.complete({
       ...completion,
       messages: [

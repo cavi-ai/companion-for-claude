@@ -40,8 +40,8 @@ export function snippetAround(content: string, idx: number): string {
   return (start > 0 ? "…" : "") + content.slice(start, end) + (end < content.length ? "…" : "");
 }
 
-/** How one note matches each query term. */
-export interface TermStats {
+/** What BM25 needs from one note. */
+export interface TermMatch {
   /** Body occurrences per term. */
   counts: number[];
   /** Per term: whether the path (title) contains it. */
@@ -50,6 +50,10 @@ export interface TermStats {
   inTags: boolean[];
   /** Body length in characters. */
   length: number;
+}
+
+/** How one note matches each query term. */
+export interface TermStats extends TermMatch {
   /** Index of the earliest body match, or -1. */
   firstIdx: number;
 }
@@ -73,7 +77,7 @@ export function termStats(terms: readonly string[], path: string, tags: string, 
 }
 
 /** Whether a note matches any term at all. */
-export function matchesAny(s: TermStats): boolean {
+export function matchesAny(s: TermMatch): boolean {
   return s.counts.some((n) => n > 0) || s.inPath.includes(true) || s.inTags.includes(true);
 }
 
@@ -94,7 +98,7 @@ const TAG_BOOST = 2;
  * by the term's IDF: a term every note has adds little, and long notes do not
  * win on raw repetition.
  */
-export function bm25Score(s: TermStats, corpus: CorpusStats): number {
+export function bm25Score(s: TermMatch, corpus: CorpusStats): number {
   const avg = corpus.avgLength > 0 ? corpus.avgLength : 1;
   let score = 0;
   s.counts.forEach((tf, i) => {

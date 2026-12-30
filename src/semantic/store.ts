@@ -4,18 +4,17 @@
 import { cosineSimilarity } from "./similarity";
 import { isRecord } from "../records";
 
-/** Version 2 persists each vector as base64 little-endian float32 (3.9x smaller than JSON numbers). */
+/** The persisted format; an index saved with any other version loads empty and the next build fills it. */
 export const INDEX_VERSION = 2;
-/** Version 1 persisted vectors as JSON number arrays; still read, and rewritten as version 2 on the next save. */
-const LEGACY_INDEX_VERSION = 1;
-/** An mtime no vault file has: the entry is re-read on the next build. */
-export const REREAD_MTIME = -1;
 
 export interface ChunkRecord {
   ord: number;
   text: string;
-  vector: number[];
+  vector: Float32Array;
 }
+
+/** A chunk as the embedding engine reports it; the store keeps its own float32 copy of the vector. */
+export type EmbeddedChunk = Omit<ChunkRecord, "vector"> & { vector: ArrayLike<number> };
 
 export interface NoteEntry {
   /** contentHash() of the note body at index time — change detection. */
@@ -44,14 +43,14 @@ export interface PersistedIndex {
 }
 
 /** A vector as base64 little-endian float32. */
-export function encodeVector(vector: readonly number[]): string {
+export function encodeVector(vector: ArrayLike<number>): string {
   const view = new DataView(new ArrayBuffer(vector.length * 4));
-  vector.forEach((value, i) => view.setFloat32(i * 4, value, true));
+  for (let i = 0; i < vector.length; i++) view.setFloat32(i * 4, vector[i]!, true);
   return btoa(String.fromCharCode(...new Uint8Array(view.buffer)));
 }
 
 /** The vector encodeVector wrote, or null when it is not `dim` finite float32 values. */
-export function decodeVector(encoded: unknown, dim: number): number[] | null {
+export function decodeVector(encoded: unknown, dim: number): Float32Array | null {
   if (typeof encoded !== "string" || dim <= 0) return null;
   let binary: string;
   try {
@@ -62,7 +61,7 @@ export function decodeVector(encoded: unknown, dim: number): number[] | null {
   if (binary.length !== dim * 4) return null;
   const view = new DataView(new ArrayBuffer(binary.length));
   for (let i = 0; i < binary.length; i++) view.setUint8(i, binary.charCodeAt(i));
-  const vector = new Array<number>(dim);
+  const vector = new Float32Array(dim);
   for (let i = 0; i < dim; i++) {
     const value = view.getFloat32(i * 4, true);
     if (!Number.isFinite(value)) return null;
@@ -89,33 +88,28 @@ export function emptyIndex(model: string): IndexData {
 function readNotes(
   notes: Record<string, unknown>,
   dim: number,
-  readVector: (vector: unknown) => number[] | null,
-  keepEncoded = false,
-): { notes: Record<string, NoteEntry>; encoded?: Map<string, PersistedChunk[]> } | null {
+): { notes: Record<string, NoteEntry>; encoded: Map<string, PersistedChunk[]> } | null {
   const out: Record<string, NoteEntry> = {};
-  const encoded = keepEncoded ? new Map<string, PersistedChunk[]>() : undefined;
+  const encoded = new Map<string, PersistedChunk[]>();
   for (const [path, entry] of Object.entries(notes)) {
     if (!isRecord(entry) || typeof entry.hash !== "string" || !Number.isFinite(entry.mtime) || !Array.isArray(entry.chunks)) return null;
     const chunks: ChunkRecord[] = [];
-    const encodedChunks: PersistedChunk[] | undefined = encoded ? [] : undefined;
+    const encodedChunks: PersistedChunk[] = [];
     for (const chunk of entry.chunks as unknown[]) {
       if (!isRecord(chunk) || !Number.isInteger(chunk.ord) || (chunk.ord as number) < 0 || typeof chunk.text !== "string") return null;
-      const vector = readVector(chunk.vector);
+      const vector = decodeVector(chunk.vector, dim);
       if (!vector) return null;
       chunks.push({ ord: chunk.ord as number, text: chunk.text, vector });
-      if (encodedChunks) encodedChunks.push({ ord: chunk.ord as number, text: chunk.text, vector: chunk.vector as string });
+      encodedChunks.push({ ord: chunk.ord as number, text: chunk.text, vector: chunk.vector as string });
     }
     out[path] = { hash: entry.hash, mtime: entry.mtime as number, chunks };
-    if (encoded && encodedChunks) encoded.set(path, encodedChunks);
+    encoded.set(path, encodedChunks);
   }
-  return encoded ? { notes: out, encoded } : { notes: out };
+  return { notes: out, encoded };
 }
 
-const legacyVector = (dim: number) => (vector: unknown): number[] | null =>
-  Array.isArray(vector) && dim > 0 && vector.length === dim && vector.every(Number.isFinite) ? (vector as number[]) : null;
-
 const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
-type SizedChunk = Pick<ChunkRecord, "ord" | "text"> & { vector?: number[] };
+type SizedChunk = Pick<ChunkRecord, "ord" | "text"> & { vector?: ArrayLike<number> };
 
 /** JSON keys, escaped text, metadata, separators, and base64 float32 vectors. */
 function noteBytes(path: string, hash: string, mtime: number, chunks: readonly SizedChunk[], dim?: number): number {
@@ -141,7 +135,7 @@ export class SemanticStore {
     // pass and crash on the first read. Validate shape, not just typeof.
     if (
       !d ||
-      (d.version !== INDEX_VERSION && d.version !== LEGACY_INDEX_VERSION) ||
+      d.version !== INDEX_VERSION ||
       d.model !== model ||
       !isRecord(d.notes) ||
       !Number.isInteger(d.dim) || (d.dim as number) < 0
@@ -149,20 +143,10 @@ export class SemanticStore {
       return new SemanticStore(emptyIndex(model));
     }
     const dim = d.dim as number;
-    const isCurrentVersion = d.version === INDEX_VERSION;
-    const loaded = readNotes(
-      d.notes,
-      dim,
-      isCurrentVersion ? (vector) => decodeVector(vector, dim) : legacyVector(dim),
-      isCurrentVersion,
-    );
+    const loaded = readNotes(d.notes, dim);
     if (!loaded) return new SemanticStore(emptyIndex(model));
-    // Version 1 was chunked before fenced headings and empty frontmatter were
-    // handled. An mtime no file has makes the next build re-read each note once;
-    // only notes whose chunks changed are re-embedded.
-    if (d.version === LEGACY_INDEX_VERSION) for (const entry of Object.values(loaded.notes)) entry.mtime = REREAD_MTIME;
     const store = new SemanticStore({ version: INDEX_VERSION, model, dim, notes: loaded.notes });
-    if (loaded.encoded) store.encodedChunks = loaded.encoded;
+    store.encodedChunks = loaded.encoded;
     return store;
   }
 
@@ -227,11 +211,11 @@ export class SemanticStore {
 
   chunkCount(path: string): number { return this.data.notes[path]?.chunks.length ?? 0; }
 
-  upsertNote(path: string, hash: string, mtime: number, chunks: ChunkRecord[]): void {
+  upsertNote(path: string, hash: string, mtime: number, chunks: readonly EmbeddedChunk[]): void {
     const old = this.data.notes[path];
     if (this.serializedNotesBytes !== null) this.serializedNotesBytes += noteBytes(path, hash, mtime, chunks)
       - (old ? noteBytes(path, old.hash, old.mtime, old.chunks) : 0);
-    this.data.notes[path] = { hash, mtime, chunks };
+    this.data.notes[path] = { hash, mtime, chunks: chunks.map((c) => ({ ord: c.ord, text: c.text, vector: Float32Array.from(c.vector) })) };
     this.encodedChunks.delete(path);
     const first = chunks[0];
     if (first?.vector.length) this.data.dim = first.vector.length;

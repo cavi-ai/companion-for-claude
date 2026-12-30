@@ -4,7 +4,6 @@ import {
   MARKETPLACE_NAME,
   MARKETPLACE_REPO,
   OBSIDIAN_AGENT_PLUGIN_ID,
-  claudeCodeSetupPlan,
   parseClaudeVersion,
   parseMarketplaceList,
   parsePluginList,
@@ -12,6 +11,9 @@ import {
   vaultPluginInstall,
   type ClaudeCodeInspection,
 } from "../../src/integrations/desktop";
+import { hostInstall } from "../../src/integrations/hosts";
+
+const claudeCodeSetupPlan = hostInstall("claude-code", "marketplace").plan;
 
 const inspection = (overrides: Partial<ClaudeCodeInspection> = {}): ClaudeCodeInspection => ({
   claude: { available: true, state: "available", version: "2.1.226" },

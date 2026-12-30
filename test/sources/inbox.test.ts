@@ -54,6 +54,16 @@ describe("inboxItems", () => {
 });
 
 describe("typedInboxItems", () => {
+  it("indicates which enriched YouTube clips still need a transcript summary", () => {
+    const clip = { source_enriched: true, type: "video", source: "https://youtu.be/abc123XYZ00" };
+    const items = typedInboxItems([
+      entry("Clippings/unavailable.md", clip),
+      entry("Clippings/analyzed.md", { ...clip, transcript_summary: "Wind drives waves." }),
+      entry("Clippings/other.md", { ...clip, source: "https://example.com/video" }),
+    ], "Clippings");
+    expect(items.filter((item) => item.needsTranscript).map((item) => item.basename)).toEqual(["unavailable"]);
+  });
+
   it("lists enriched clips newest first so auto-typed captures stay visible", () => {
     const items = typedInboxItems(
       [

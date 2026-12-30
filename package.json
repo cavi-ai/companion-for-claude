@@ -1,12 +1,12 @@
 {
   "name": "claude-companion",
-  "version": "0.52.0",
+  "version": "0.53.0",
   "description": "Chat with Claude inside your Obsidian vault, generate beautiful interactive artifacts, and sync them back into your notes.",
   "main": "main.js",
   "type": "module",
   "packageManager": "pnpm@10.32.1",
   "engines": {
-    "node": ">=22"
+    "node": ">=26"
   },
   "repository": {
     "type": "git",
@@ -28,11 +28,11 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "e2e:rig": "node e2e/rig/cli.ts",
-    "test:e2e": "pnpm run build && node e2e/rig/cli.ts reload && playwright test --config=e2e/playwright.config.ts",
-    "test:e2e:research": "pnpm run build && node e2e/rig/cli.ts reload && playwright test --config=e2e/playwright.config.ts e2e/research-desk.spec.ts",
-    "test:mcp-eval": "pnpm run build && node e2e/rig/cli.ts reload && playwright test --config=e2e/playwright.config.ts e2e/mcp-eval.spec.ts",
+    "test:e2e": "pnpm run build && CC_E2E_RELOAD=1 playwright test --config=e2e/playwright.config.ts",
+    "test:e2e:research": "pnpm run test:e2e e2e/research-desk.spec.ts",
+    "test:mcp-eval": "pnpm run test:e2e e2e/mcp-eval.spec.ts",
     "mcp:eval": "vitest run test/mcp/mcpEvalProbe.test.ts",
-    "e2e:captures": "pnpm run build && node e2e/rig/cli.ts reload && playwright test --config=e2e/captures/playwright.config.ts",
+    "e2e:captures": "pnpm run build && CC_E2E_RELOAD=1 playwright test --config=e2e/captures/playwright.config.ts",
     "docs:build": "node tools/build-docs-artifact.mjs",
     "docs:verify": "node tools/docs-check.mjs",
     "bundle:report": "node tools/bundle-report.mjs",
@@ -50,14 +50,14 @@
   ],
   "license": "MIT",
   "devDependencies": {
-    "@cavi-ai/mcp-eval": "0.8.0",
+    "@cavi-ai/mcp-eval": "0.11.0",
     "@codemirror/state": "6.7.6",
-    "@codemirror/view": "6.43.15",
+    "@codemirror/view": "6.44.2",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.65.1",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@typescript/native": "npm:typescript@^7.0.2",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "esbuild": "0.28.2",
@@ -70,13 +70,13 @@
     "obsidian": "^1.14.4",
     "tslib": "^2.9.1",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "typescript-eslint": "^8.73.0",
-    "vite": "~8.3.8",
-    "vitest": "^5.1.1"
+    "typescript-eslint": "^8.74.0",
+    "vite": "~8.4.0",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
-    "defuddle": "^0.19.11",
+    "defuddle": "^0.19.13",
     "fflate": "^0.8.3",
     "yaml": "^2.9.1"
   }

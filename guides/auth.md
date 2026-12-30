@@ -18,6 +18,20 @@ confirmation flow, including an explicit grant for the current chat session.
 Utility tasks such as summaries, tagging, and source enrichment use their own
 configured provider.
 
+### Agent Client Protocol agents
+
+Choose **ACP agent** to chat through any agent that speaks the
+[Agent Client Protocol](https://agentclientprotocol.com) over stdio. Enter the command that
+starts it in **ACP agent command** or in guided setup, for example `gemini --acp` or
+`opencode acp`, then check it. Quote a path that contains spaces. The agent signs in with
+its own command, and the model picker lists the models it reports.
+
+The agent starts in your vault folder and uses its own tools and settings. Each permission
+it requests opens a dialog with the full action, and an approval covers that action only.
+Plan Mode, and chats with vault writes turned off, refuse requests to edit, move, delete or
+execute. What an agent does without asking follows its own configuration. Vault tools
+need an agent that accepts MCP servers over HTTP.
+
 ## Three direct API modes
 
 ### API key (default, recommended)
@@ -75,9 +89,11 @@ An explicit setting wins over `ANTHROPIC_BASE_URL`.
 
 ## Verifying it works
 
-Click **Save & test connection**. It sends a cheap request using Claude Haiku 4.5
-as a probe model, so a connection test costs almost nothing. Failures come back as
-actionable messages rather than raw HTTP errors.
+Click **Save & test connection**. It sends a one-token request to the model you
+selected, so a connection test costs almost nothing and proves that model is
+available to your credential. Before you choose a model, it requests the model
+list instead, which proves the credential. Failures come back as actionable messages rather than
+raw HTTP errors.
 
 ## Models
 
@@ -87,13 +103,16 @@ Configured Ollama and compatible endpoints include their discovered models, and
 the current configured model remains selectable. Wide panes repeat these choices
 in the composer.
 
-With an API key or OAuth token and the Claude API or Auto backend, the Claude
-choices also include the models the Models API (`GET /v1/models`) reports for
-that credential, listed after the built-in ones, newest first. The list loads
-once per credential and follows the base-URL override. Without a credential, on
-the Claude Code backend, or when the request fails, the built-in list is shown.
+No Claude, Ollama or endpoint model is preselected: after you connect, pick one
+from the list, and chat asks for a model until you do.
 
-**Custom model id** in provider settings selects a model not in the built-in
+With an API key or OAuth token, the Claude choices are the models the Models API
+(`GET /v1/models`) reports for that credential, newest first. The list follows
+the base-URL override. On the Claude Code backend they are the models the
+installed command reports. When a list cannot be loaded, only your chosen model
+is shown.
+
+**Custom model id** in provider settings selects a model not in the reported
 Claude list, such as a gateway-specific name. Selecting a model from another
 backend changes the chat route as well as the model.
 
@@ -112,9 +131,16 @@ Relative to the base input rate:
 | Cache write | 1.25× |
 | **Cache read** | **0.1×** |
 
-For direct API credentials, the context-window gauge and session cost estimate
-account for each bucket separately, so what you see reflects what caching
-actually saved rather than pricing every token as fresh input.
+For direct API credentials, the session cost estimate prices each bucket
+separately, so what you see reflects what caching actually saved rather than
+pricing every token as fresh input. Each request is priced on its own, at the
+higher rate some models charge once a request's input passes a set size, and the
+session shows the sum. Prices come from a public catalog,
+`https://models.dev/api.json` by default, requested when a cost is about to be
+shown: once a day, or again after ten minutes when a lookup brought no prices. A
+model the catalog does not list, or lists with a price Companion cannot read,
+shows token totals without a cost. Change the address in **Price catalog URL**, or empty it to turn
+the lookup off.
 
 CLI chat reports usage rather than an Anthropic API cost estimate; billing and
 limits belong to the provider account used by that CLI.
@@ -124,33 +150,30 @@ running when usage runs out — see [local-models.md](local-models.md).
 
 ## Where credentials are stored
 
-The CLI backends keep their sign-in credentials outside Companion. On **Obsidian
-1.11.5 and later**, every credential Companion does hold — the API key,
-the OAuth token, the custom-endpoint key, the Zotero and Brave Search keys, the
-MCP bridge token, and the two cloud tokens — goes into your device's encrypted
-secret storage. None of them is written to the vault, so none of them rides vault
-sync. Obsidian's store relies on the operating system for that encryption; on
-Linux it needs kwallet, kwallet5, kwallet6, or gnome-libsecret installed.
+The CLI backends keep their sign-in credentials outside Companion. Every
+credential Companion does hold — the API key, the OAuth token, the custom-endpoint
+key, the Zotero and Brave Search keys, the MCP bridge token, and the two cloud
+tokens — goes into your device's encrypted secret storage. None of them is written
+to the vault, so none of them rides vault sync. Obsidian's store relies on the
+operating system for that encryption; on Linux it needs kwallet, kwallet5,
+kwallet6, or gnome-libsecret installed.
 
-On **earlier versions** there is no encrypted store, so credentials stay in this
-vault's plugin data (`data.json`) and sync wherever the vault syncs.
-
-On 1.11.5 and later, Companion confirms each credential by reading it back before
-removing it from `data.json`. A store that refuses the write — no keyring on
-Linux, or any backend failure — leaves the credential in `data.json` rather than
-dropping it from both places, and settings says so in a callout at the top of the
+Companion confirms each credential by reading it back before removing it from
+`data.json`. A store that refuses the write — no keyring on Linux, or any backend
+failure — leaves the credential in `data.json` rather than dropping it from both
+places, and settings says so in a callout at the top of the
 tab. You never lose a key to a storage backend that isn't there.
 
-Updating to 1.11.5 or later moves any credential already sitting in `data.json` into
-secret storage and blanks it there. That move does not un-leak a copy that
-already synced or was committed — **rotate anything that was in a synced vault**.
-Companion says the same thing once, after the migration runs.
+A credential held in `data.json` moves into secret storage, and is blanked in the
+file, the next time Companion loads and the store accepts it. That move does not
+un-leak a copy that already synced or was committed — **rotate anything that was
+in a synced vault**. Companion says the same thing once, after the move.
 
 ## Key safety
 
 - Credentials are never logged.
 - They leave your device only in requests to Anthropic, or to the gateway you configured.
 - The API-key and token fields render as password inputs, so the settings tab is safe to screen-share.
-- The [MCP bridge](claude-code-bridge.md) token also honours `OBSIDIAN_COMPANION_MCP_TOKEN`, which keeps it out of plugin data on any Obsidian version.
+- The [MCP bridge](claude-code-bridge.md) token also honours `OBSIDIAN_COMPANION_MCP_TOKEN`, which keeps it out of plugin data.
 
 See [faq.md](faq.md) for what else does and doesn't leave your machine.

@@ -11,3 +11,5 @@ overrides:
   moment: ^2.31.0
   "minimatch@>=7.0.0 <11.0.1": ^11.0.1
   "eslint-plugin-json-schema-validator@5.1.0": ^5.5.1
+  "linkedom>htmlparser2": ^11.0.0
+  domutils: ^4.1.2

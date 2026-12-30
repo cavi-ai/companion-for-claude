@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listCodexModels, parseOpenCodeModels } from "../../src/cli/modelDiscovery";
+import { listClaudeCodeModels, listCodexModels, parseOpenCodeModels } from "../../src/cli/modelDiscovery";
 import type { CliChild } from "../../src/cli/session";
 
 class Child extends EventEmitter {
@@ -39,6 +39,35 @@ describe("CLI model discovery", () => {
     await expect(result).resolves.toEqual([{ id: "model-a", label: "Model A" }, { id: "model-b", label: "Model B" }]);
     expect(child.signals).toContain("SIGTERM");
     child.emit("exit", 0);
+  });
+
+  it("asks Claude Code for its models in the initialize handshake and names each resolved id once", async () => {
+    const child = new Child();
+    const result = listClaudeCodeModels(() => child as CliChild);
+    expect(child.sent).toEqual([{ type: "control_request", request_id: "models", request: { subtype: "initialize", hooks: null } }]);
+    child.stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "system", subtype: "init" })}\n`));
+    child.stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "models", response: { models: [
+      { value: "default", resolvedModel: "model-a-1", displayName: "Default (recommended)" },
+      { value: "a", resolvedModel: "model-a-1", displayName: "Model A" },
+      { value: "a[1m]", resolvedModel: "model-a-1", displayName: "Model A (1M context)" },
+      { value: "b", displayName: "Model B" },
+      { displayName: "No id" },
+    ] } } })}\n`));
+    await expect(result).resolves.toEqual([
+      { id: "model-a-1", label: "Model A" },
+      { id: "a[1m]", label: "Model A (1M context)" },
+      { id: "b", label: "Model B" },
+    ]);
+    expect(child.signals).toContain("SIGTERM");
+    child.emit("exit", 0);
+  });
+
+  it("rejects a refused Claude Code handshake", async () => {
+    const child = new Child();
+    const rejected = expect(listClaudeCodeModels(() => child as CliChild)).rejects.toThrow("Not signed in");
+    child.stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: "models", error: "Not signed in" } })}\n`));
+    await rejected;
+    child.emit("exit", 1);
   });
 
   it("rejects Codex protocol errors and shuts down the owned process", async () => {

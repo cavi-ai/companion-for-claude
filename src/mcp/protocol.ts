@@ -2,6 +2,7 @@
 // can be unit-tested in isolation. The transport/server layer feeds raw request
 // objects in and serializes the responses out.
 
+import { isRecord } from "../records";
 import { argumentError } from "./arguments";
 
 export interface JsonRpcRequest {
@@ -13,7 +14,8 @@ export interface JsonRpcRequest {
 
 export interface JsonRpcResponse {
   jsonrpc: "2.0";
-  id: string | number | null;
+  /** Absent only on an error whose request id could not be read. */
+  id?: string | number | null;
   result?: unknown;
   error?: JsonRpcError;
 }
@@ -24,23 +26,31 @@ export interface JsonRpcError {
   data?: unknown;
 }
 
-// Standard JSON-RPC error codes.
+// Standard JSON-RPC error codes, then the codes MCP defines.
 export const RPC = {
   PARSE_ERROR: -32700,
   INVALID_REQUEST: -32600,
   METHOD_NOT_FOUND: -32601,
   INVALID_PARAMS: -32602,
   INTERNAL_ERROR: -32603,
-  RESOURCE_NOT_FOUND: -32002,
+  HEADER_MISMATCH: -32020,
+  UNSUPPORTED_PROTOCOL_VERSION: -32022,
 } as const;
 
-export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
-export const MCP_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
+/** The one MCP protocol revision the bridge and its own clients speak. */
+export const MCP_PROTOCOL_VERSION = "2026-07-28";
 
-/** The client's version when we speak it, else our newest. */
-export function negotiateProtocolVersion(requested: unknown): string {
-  return typeof requested === "string" && (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested) ? requested : MCP_PROTOCOL_VERSION;
-}
+/** Reserved `_meta` keys carrying what each request and result says about itself. */
+export const MCP_META = {
+  protocolVersion: "io.modelcontextprotocol/protocolVersion",
+  clientCapabilities: "io.modelcontextprotocol/clientCapabilities",
+  clientInfo: "io.modelcontextprotocol/clientInfo",
+  serverInfo: "io.modelcontextprotocol/serverInfo",
+  subscriptionId: "io.modelcontextprotocol/subscriptionId",
+} as const;
+
+/** Methods whose `Mcp-Name` header mirrors this parameter. */
+export const MCP_NAME_PARAMS: Readonly<Record<string, string>> = { "tools/call": "name", "prompts/get": "name", "resources/read": "uri" };
 
 export interface McpToolDef {
   name: string;
@@ -127,17 +137,17 @@ export function ok(id: JsonRpcRequest["id"], result: unknown): JsonRpcResponse {
 }
 
 export function err(id: JsonRpcRequest["id"], code: number, message: string, data?: unknown): JsonRpcResponse {
-  return { jsonrpc: "2.0", id: id ?? null, error: { code, message, data } };
+  return { jsonrpc: "2.0", ...(id === undefined || id === null ? {} : { id }), error: { code, message, data } };
 }
 
 export function isNotification(req: JsonRpcRequest): boolean {
-  return req.id === undefined || req.id === null;
+  return req.id === undefined;
 }
 
 /** Validate the basic shape of an incoming JSON-RPC request. */
 export function validateRequest(value: unknown): { req?: JsonRpcRequest; error?: JsonRpcError } {
-  if (typeof value !== "object" || value === null) {
-    return { error: { code: RPC.INVALID_REQUEST, message: "Request must be a JSON object" } };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return { error: { code: RPC.INVALID_REQUEST, message: "Request must be a single JSON object" } };
   }
   const v = value as Record<string, unknown>;
   if (v.jsonrpc !== "2.0") {
@@ -146,48 +156,94 @@ export function validateRequest(value: unknown): { req?: JsonRpcRequest; error?:
   if (typeof v.method !== "string" || v.method.length === 0) {
     return { error: { code: RPC.INVALID_REQUEST, message: "method must be a non-empty string" } };
   }
+  if (v.id !== undefined && typeof v.id !== "string" && typeof v.id !== "number") {
+    return { error: { code: RPC.INVALID_REQUEST, message: "id must be a string or a number" } };
+  }
   return { req: v as unknown as JsonRpcRequest };
 }
 
+/** The request headers that mirror body fields, as received. */
+export interface McpRequestHeaders {
+  version?: string | undefined;
+  method?: string | undefined;
+  name?: string | undefined;
+}
+
+/** An `Mcp-Name` value, decoded from its Base64 form when it has one; null when that form is malformed. */
+function decodeHeaderValue(value: string): string | null {
+  const encoded = /^=\?base64\?(.*)\?=$/.exec(value)?.[1];
+  if (encoded === undefined) return value;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0)));
+  } catch {
+    return null;
+  }
+}
+
+/** Why a request's version, metadata or mirrored headers are refused, or null when it may be dispatched. */
+export function requestMetadataError(req: JsonRpcRequest, headers: McpRequestHeaders): JsonRpcError | null {
+  const params = isRecord(req.params) ? req.params : {};
+  const meta = isRecord(params._meta) ? params._meta : {};
+  const declared = meta[MCP_META.protocolVersion];
+  const mismatch = (message: string): JsonRpcError => ({ code: RPC.HEADER_MISMATCH, message: `Header mismatch: ${message}` });
+
+  if (headers.version !== undefined && typeof declared === "string" && headers.version !== declared) {
+    return mismatch(`MCP-Protocol-Version header value '${headers.version}' does not match _meta value '${declared}'`);
+  }
+  // An `initialize` request names its version in params instead of `_meta`.
+  const requested = declared ?? headers.version ?? (req.method === "initialize" ? params.protocolVersion : undefined);
+  if (typeof requested === "string" && requested !== MCP_PROTOCOL_VERSION) {
+    return { code: RPC.UNSUPPORTED_PROTOCOL_VERSION, message: "Unsupported protocol version", data: { supported: [MCP_PROTOCOL_VERSION], requested } };
+  }
+  if (isNotification(req)) return null;
+  if (headers.version === undefined) return mismatch(`MCP-Protocol-Version header is required; this server supports ${MCP_PROTOCOL_VERSION}`);
+  if (typeof declared !== "string") return { code: RPC.INVALID_PARAMS, message: `_meta requires a string '${MCP_META.protocolVersion}'` };
+  if (!isRecord(meta[MCP_META.clientCapabilities])) return { code: RPC.INVALID_PARAMS, message: `_meta requires an object '${MCP_META.clientCapabilities}'` };
+  if (headers.method !== req.method) return mismatch(`Mcp-Method header value '${headers.method ?? ""}' does not match body value '${req.method}'`);
+  const nameParam = MCP_NAME_PARAMS[req.method];
+  const name = nameParam === undefined ? undefined : params[nameParam];
+  if (typeof name === "string" && (headers.name === undefined || decodeHeaderValue(headers.name) !== name)) {
+    return mismatch(`Mcp-Name header value '${headers.name ?? ""}' does not match body value '${name}'`);
+  }
+  return null;
+}
+
+/** Lists follow the vault and settings, so a client may not reuse one without asking again. */
+const UNCACHED = { ttlMs: 0, cacheScope: "private" } as const;
+
 /**
  * Dispatch a validated MCP request against the supplied tool registry.
- * Handles the core MCP methods (initialize, tools/list, tools/call, ping).
- * Returns null for notifications that need no response.
+ * The transport has already checked it with `requestMetadataError`.
+ * Returns null for notifications, which get no response.
  */
 export async function handleRpc(
   req: JsonRpcRequest,
   ctx: {
     serverInfo: ServerInfo;
     tools: McpToolDef[];
-    /** Explicit compatibility calls accepted without exposing them through tools/list. */
-    hiddenTools?: ReadonlySet<string>;
     call: (name: string, args: Record<string, unknown>) => Promise<ToolResult>;
     resources?: ResourceProvider;
     prompts?: PromptProvider;
   },
 ): Promise<JsonRpcResponse | null> {
+  if (isNotification(req)) return null;
+  const complete = (result: object): JsonRpcResponse =>
+    ok(req.id, { resultType: "complete", ...result, _meta: { [MCP_META.serverInfo]: ctx.serverInfo } });
+
   switch (req.method) {
-    case "initialize": {
-      const params = (req.params ?? {}) as { protocolVersion?: unknown };
-      return ok(req.id, {
-        protocolVersion: negotiateProtocolVersion(params.protocolVersion),
+    case "server/discover":
+      return complete({
+        supportedVersions: [MCP_PROTOCOL_VERSION],
         capabilities: {
           tools: { listChanged: false },
           ...(ctx.resources ? { resources: { subscribe: false, listChanged: false } } : {}),
           ...(ctx.prompts ? { prompts: { listChanged: false } } : {}),
         },
-        serverInfo: ctx.serverInfo,
+        ...UNCACHED,
       });
-    }
-
-    case "notifications/initialized":
-      return null; // notification, no response
-
-    case "ping":
-      return ok(req.id, {});
 
     case "tools/list":
-      return ok(req.id, { tools: ctx.tools });
+      return complete({ tools: ctx.tools, ...UNCACHED });
 
     case "tools/call": {
       const params = (req.params ?? {}) as { name?: unknown; arguments?: unknown };
@@ -195,46 +251,46 @@ export async function handleRpc(
         return err(req.id, RPC.INVALID_PARAMS, "tools/call requires a string 'name'");
       }
       const def = ctx.tools.find((t) => t.name === params.name);
-      if (!def && !ctx.hiddenTools?.has(params.name)) {
-        return err(req.id, RPC.METHOD_NOT_FOUND, `Unknown tool: ${params.name}`);
+      if (!def) {
+        return err(req.id, RPC.INVALID_PARAMS, `Unknown tool: ${params.name}`);
       }
       const given = params.arguments ?? {};
       const invalid = typeof given !== "object" || given === null || Array.isArray(given)
         ? "arguments must be an object"
-        : def ? argumentError(def.inputSchema, given as Record<string, unknown>) : null;
+        : argumentError(def.inputSchema, given as Record<string, unknown>);
       // Refused as a tool error so the model reads which argument to fix.
-      if (invalid) return ok(req.id, { content: [{ type: "text", text: `Invalid arguments for ${params.name}: ${invalid}.` }], isError: true });
+      if (invalid) return complete({ content: [{ type: "text", text: `Invalid arguments for ${params.name}: ${invalid}.` }], isError: true });
       const args = given as Record<string, unknown>;
       try {
         const result = await ctx.call(params.name, args);
         const structured = typeof result === "string" ? undefined : result.structured;
-        return ok(req.id, { content: [{ type: "text", text: resultText(result) }], ...(structured ? { structuredContent: structured } : {}), isError: false });
+        return complete({ content: [{ type: "text", text: resultText(result) }], ...(structured ? { structuredContent: structured } : {}), isError: false });
       } catch (e) {
         // Tool errors are reported as content with isError, per MCP convention.
-        return ok(req.id, { content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true });
+        return complete({ content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true });
       }
     }
 
     case "resources/list": {
-      if (!ctx.resources) return ok(req.id, { resources: [] });
+      if (!ctx.resources) return complete({ resources: [], ...UNCACHED });
       const params = (req.params ?? {}) as { cursor?: unknown };
       const page = await ctx.resources.list(typeof params.cursor === "string" ? params.cursor : undefined);
-      return ok(req.id, { resources: page.resources, ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}) });
+      return complete({ resources: page.resources, ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}), ...UNCACHED });
     }
 
     case "resources/templates/list":
-      return ok(req.id, { resourceTemplates: ctx.resources?.templates() ?? [] });
+      return complete({ resourceTemplates: ctx.resources?.templates() ?? [], ...UNCACHED });
 
     case "resources/read": {
       const params = (req.params ?? {}) as { uri?: unknown };
       if (typeof params.uri !== "string") return err(req.id, RPC.INVALID_PARAMS, "resources/read requires a string 'uri'");
       const contents = ctx.resources ? await ctx.resources.read(params.uri) : null;
-      if (!contents) return err(req.id, RPC.RESOURCE_NOT_FOUND, `Resource not found: ${params.uri}`);
-      return ok(req.id, { contents: [contents] });
+      if (!contents) return err(req.id, RPC.INVALID_PARAMS, `Resource not found: ${params.uri}`, { uri: params.uri });
+      return complete({ contents: [contents], ...UNCACHED });
     }
 
     case "prompts/list":
-      return ok(req.id, { prompts: ctx.prompts ? await ctx.prompts.list() : [] });
+      return complete({ prompts: ctx.prompts ? await ctx.prompts.list() : [], ...UNCACHED });
 
     case "prompts/get": {
       const params = (req.params ?? {}) as { name?: unknown; arguments?: unknown };
@@ -245,11 +301,10 @@ export async function handleRpc(
       }
       const prompt = ctx.prompts ? await ctx.prompts.get(params.name, args) : null;
       if (!prompt) return err(req.id, RPC.INVALID_PARAMS, `Unknown prompt: ${params.name}`);
-      return ok(req.id, prompt);
+      return complete(prompt);
     }
 
     default:
-      if (isNotification(req)) return null;
-      return err(req.id, RPC.METHOD_NOT_FOUND, `Method not found: ${req.method}`);
+      return err(req.id, RPC.METHOD_NOT_FOUND, `Method not found: ${req.method}. This server supports protocol version ${MCP_PROTOCOL_VERSION}.`);
   }
 }

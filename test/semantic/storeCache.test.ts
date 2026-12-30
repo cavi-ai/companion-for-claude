@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   INDEX_VERSION,
-  REREAD_MTIME,
   SemanticStore,
   decodeVector,
   emptyIndex,
@@ -14,7 +13,7 @@ function makeChunks(seed: number, count: number, dim = 4): ChunkRecord[] {
   return Array.from({ length: count }, (_, ord) => ({
     ord,
     text: `note-${seed}-chunk-${ord}`,
-    vector: Array.from({ length: dim }, (_, i) => Math.sin(seed * 10 + ord * 3 + i) * 0.5),
+    vector: Float32Array.from({ length: dim }, (_, i) => Math.sin(seed * 10 + ord * 3 + i) * 0.5),
   }));
 }
 
@@ -43,6 +42,24 @@ function uncachedSerialize(
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("SemanticStore vectors in memory", () => {
+  it("decodes to a Float32Array", () => {
+    const decoded = decodeVector(encodeVector([0.5, -0.25]), 2);
+    expect(decoded).toBeInstanceOf(Float32Array);
+    expect(decoded).toEqual(Float32Array.of(0.5, -0.25));
+  });
+
+  it("scores a freshly indexed note exactly as it does after a reload", () => {
+    const store = new SemanticStore(emptyIndex("test-model"));
+    store.upsertNote("a.md", "ha", 1, [{ ord: 0, text: "a", vector: [0.1, 0.7, -0.3, 0.2] }]);
+    store.upsertNote("b.md", "hb", 1, [{ ord: 0, text: "b", vector: [0.9, 0.1, 0.4, -0.6] }]);
+    const reloaded = SemanticStore.load(JSON.parse(JSON.stringify(store)), "test-model");
+    const query = [0.3, -0.1, 0.2, 0.7];
+    expect(store.search(query, 2)).toEqual(reloaded.search(query, 2));
+    expect(store.related("a.md", 1)).toEqual(reloaded.related("a.md", 1));
+  });
 });
 
 describe("SemanticStore encoded vector cache", () => {
@@ -203,36 +220,5 @@ describe("SemanticStore encoded vector cache", () => {
     const second = store.toJSON();
     expect(second.notes["a.md"]!.chunks).toHaveLength(1);
     expect(second.notes["a.md"]!.chunks[0]!.vector).toBe(originalVector);
-  });
-
-  it("upgrades a legacy v1 index to valid v2 base64 vectors and caches them", () => {
-    const v1Vector = [0.25, -0.5, 1, -0.125];
-    const legacy = {
-      version: 1,
-      model: "test-model",
-      dim: 4,
-      notes: {
-        "legacy.md": {
-          hash: "hl",
-          mtime: 42,
-          chunks: [{ ord: 0, text: "legacy text", vector: v1Vector }],
-        },
-      },
-    };
-
-    const store = SemanticStore.load(legacy, "test-model");
-    const btoaSpy = vi.spyOn(globalThis, "btoa");
-
-    const upgraded = store.toJSON();
-    expect(btoaSpy).toHaveBeenCalledTimes(1);
-    expect(upgraded.version).toBe(INDEX_VERSION);
-    expect(upgraded.notes["legacy.md"]?.mtime).toBe(REREAD_MTIME);
-    const encoded = upgraded.notes["legacy.md"]?.chunks[0]?.vector;
-    expect(encoded).toBe(encodeVector(v1Vector));
-    expect(decodeVector(encoded, 4)).toEqual(Array.from(Float32Array.from(v1Vector)));
-
-    btoaSpy.mockClear();
-    expect(store.toJSON()).toEqual(upgraded);
-    expect(btoaSpy).toHaveBeenCalledTimes(0);
   });
 });

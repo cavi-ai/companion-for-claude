@@ -1,9 +1,9 @@
-// Discovery logic for Claude Code CLI sessions. PURE / Node-free: the FS is
-// reached through an injected SessionReader, so this module is safe to import on
-// any platform (mobile included). The real node-fs reader + the ~/.claude path
+// The reader every host's sessions come through, and discovery of Claude Code's
+// own. PURE / Node-free: the FS is reached through injected ports, so this module
+// is safe to import on any platform (mobile included). The real node-fs ports
 // live in the desktop-only ./nodeReader module (lazy-imported behind isMobile).
 
-import { digestTranscript } from "./transcript";
+import { digestTranscript, previewOf, type SessionDigest } from "./transcript";
 
 /**
  * Encode an absolute cwd into the directory name Claude Code uses under
@@ -23,30 +23,39 @@ export interface SessionFile {
 }
 
 /** Parsed, list-ready metadata for a session. */
-export interface SessionMeta extends SessionFile {
+export interface SessionMeta extends Omit<SessionFile, "path"> {
+  /** Set when the host keeps the session in a file of its own. */
+  path?: string;
   sessionId?: string;
   model?: string;
   gitBranch?: string;
   cwd?: string;
   startedAt?: string;
-  userTurns: number;
-  /** First user prose line, truncated — the picker's label. */
+  /** First user prose line, truncated, or the host's own title — the picker's label. */
   preview: string;
 }
 
-/** Injected IO boundary; real impl uses node fs (desktop), tests use fixtures. */
+/** One host's sessions: which ones ran in a vault, and what happened in each. */
 export interface SessionReader {
+  list(vaultPath: string, onWarning?: (message: string) => void): Promise<SessionMeta[]>;
+  read(session: SessionMeta): Promise<SessionDigest>;
+}
+
+/** A listed session with the host it came from. */
+export interface HostSession extends SessionMeta {
+  host: string;
+  digest(): Promise<SessionDigest>;
+}
+
+/** Injected IO boundary; real impl uses node fs (desktop), tests use fixtures. */
+export interface SessionFiles {
   listFiles(projectDir: string): Promise<SessionFile[]>;
   read(path: string): Promise<string>;
 }
 
-const PREVIEW_MAX = 120;
-
 /** Build list metadata by parsing the transcript (reuses the one parser, DRY). */
 export function metaFromTranscript(file: SessionFile, jsonl: string): SessionMeta {
   const d = digestTranscript(jsonl);
-  const firstUser = d.prose.find((p) => p.role === "user")?.text ?? "";
-  const preview = (firstUser.split("\n")[0] || file.id).slice(0, PREVIEW_MAX);
   return {
     ...file,
     ...(d.sessionId !== undefined ? { sessionId: d.sessionId } : {}),
@@ -54,8 +63,7 @@ export function metaFromTranscript(file: SessionFile, jsonl: string): SessionMet
     ...(d.gitBranch !== undefined ? { gitBranch: d.gitBranch } : {}),
     ...(d.cwd !== undefined ? { cwd: d.cwd } : {}),
     ...(d.startedAt !== undefined ? { startedAt: d.startedAt } : {}),
-    userTurns: d.userTurns,
-    preview,
+    preview: previewOf(d.prose, file.id),
   };
 }
 
@@ -64,7 +72,7 @@ export function metaFromTranscript(file: SessionFile, jsonl: string): SessionMet
  * present (a session with no cwd is kept — better to show than silently drop).
  */
 export async function listSessionsForVault(
-  reader: SessionReader,
+  reader: SessionFiles,
   vaultPath: string,
   projectsRoot: string,
 ): Promise<SessionMeta[]> {
@@ -79,7 +87,7 @@ export async function listSessionsForVault(
 }
 
 /** Drop sessions whose ids Companion's own chats own, so a chat is never ingested twice. */
-export function excludeSessions(sessions: SessionMeta[], ids: Iterable<string | undefined>): SessionMeta[] {
+export function excludeSessions<S extends SessionMeta>(sessions: S[], ids: Iterable<string | undefined>): S[] {
   const skip = new Set([...ids].filter((id): id is string => typeof id === "string"));
   return sessions.filter((s) => !skip.has(s.id));
 }

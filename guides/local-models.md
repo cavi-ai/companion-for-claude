@@ -43,8 +43,6 @@ guarantee immunity from iOS memory termination.
 
 Run **Companion: Check on-device GPU support** to diagnose the actual Obsidian
 runtime. Safari support alone does not establish support in an embedded WebView.
-The earlier native MLX result callback remains available for pending requests;
-the plugin no longer offers the command that launches the helper app.
 
 ## Never lose functionality: the Auto backend
 
@@ -78,10 +76,12 @@ Ollama server exposed at a valid LAN or remote HTTP(S) endpoint; do not expose
 an unauthenticated model server to the public internet.
 
 1. Install [Ollama](https://ollama.com) and start it.
-2. Pull a model: `ollama pull llama3.1` (any chat model works).
+2. Pull a chat model from the [Ollama library](https://ollama.com/library) with `ollama pull <model>`.
 3. In Obsidian, open *Settings → Companion for Claude → Local models (Ollama & endpoints)*.
 4. Check **Ollama host** — default `http://localhost:11434`.
-5. Pick a **Local chat model**. The field becomes a dropdown populated from your Ollama server once models are detected, and stays free text until then.
+5. Click **Detect** and pick a **Local chat model** from the models your server
+   has pulled. No model is preselected, and chat asks for one until you pick;
+   before detection the field takes a typed model id.
 6. Click **Test local connection**.
 
 ### Capability badges
@@ -89,8 +89,7 @@ an unauthenticated model server to the public internet.
 Companion reads each detected model's metadata (`/api/show`) and badges it in
 settings:
 
-- **tools ✓** — the model can drive **agent mode** locally (llama3.1, qwen3,
-  and similar tool-trained families). Without it the agent switches off for
+- **tools ✓** — the model can drive **agent mode** locally. Without it the agent switches off for
   that model with a notice, and chat continues as plain completions.
 - **thinking ✓** — the model reasons before answering; the composer's
   **reasoning indicator** lights up whenever the active backend thinks (this
@@ -114,8 +113,34 @@ saves the most tokens for the least quality cost: bulk summarizing and tagging
 don't need a frontier model, and a small local model is fine at them. It defaults
 to Claude.
 
+**Claude utility model** picks the model for utility work that runs on Claude, from
+the models your connection reports. Left at **Same as chat model**, it follows the
+chat model.
+
+**Batch runs** (off by default) sends **Enrich all** in the Source inbox and folder
+tidying as one batch when the utility provider offers batches. The Anthropic API
+does with an API key; a subscription token and the local backends run the notes one
+at a time. Results usually arrive within an hour, at most a day, at a
+[lower price](https://platform.claude.com/docs/en/build-with-claude/batch-processing).
+Progress is in Activity, where **Check now** asks for the results at once, and
+Companion collects them after a restart. A note that failed, expired, moved, or
+changed after it was submitted is listed there and left as it was. Follow-up
+requests, such as repairing an invalid reply, run at the standard price.
+
+While a batch exists, the provider stores the note text sent with it. Companion
+deletes the batch at the provider once every result has been applied, reviewed, or
+reported as failed. **Discard batch** cancels a batch that is still processing and
+deletes it once it has ended; one that has already ended is deleted at once. If a
+delete fails, the batch stays in Activity with **Retry delete**. When the provider
+does not list the batch under the current credential, **Remove record** drops
+Companion's record of it and deletes nothing at the provider. A batch that is not
+deleted is kept by the Anthropic API for up to
+[29 days](https://platform.claude.com/docs/en/build-with-claude/batch-processing).
+Until the delete is confirmed or you remove the record, `data.json` keeps the batch id and the paths and text
+fingerprints of its notes, never their text.
+
 Structured utility work (source enrichment) requests JSON against a field-derived
-schema and turns thinking off, so reasoning models like qwen3 answer with the
+schema and turns thinking off, so reasoning models answer with the
 fields instead of spending the token budget on hidden reasoning.
 
 Routing checks that an Ollama host is configured, not that it's answering — so if
@@ -158,11 +183,11 @@ It needs one explicit download: ~24 MB of q8 weights and tokenizer/config files 
 **Download**; afterwards it's cached and runs fully on-device. A **Clear** button
 removes the cached model.
 
-**Ollama** — uses your local Ollama server for embeddings instead
-(`nomic-embed-text` by default). On mobile, use a reachable LAN or remote server; localhost points to the phone.
+**Ollama** — uses an embedding model your Ollama server has pulled. Pick it under
+**Ollama embedding model**; the index is not built until you do. On mobile, use a reachable LAN or remote server; localhost points to the phone.
 
 **OpenAI-compatible endpoint** — embeds against the endpoint configured under
-*Local models*, using its embedding model.
+*Local models*. Pick the model under **Endpoint embedding model**; the index is not built until you do.
 
 The built-in embedding worker uses WASM on mobile to limit peak memory use, and WebGPU or WASM on desktop. On-device chat uses WebGPU with quantized ONNX exports; neither worker uses native MLX or Android LiteRT. Arctic XS is the mobile recommendation because it has the smallest download and vector dimensions in this catalog. Download size is not peak runtime memory, and retrieval quality depends on the vault.
 
@@ -226,7 +251,7 @@ chunk, so a brand-new note isn't invisible while the index catches up.
 | Ollama utility work | Yes | Yes — with a reachable LAN/remote HTTP(S) endpoint |
 | Ollama embeddings | Yes | Reachable LAN/remote endpoint |
 | MCP bridge | Yes | No — use cloud sessions |
-| Session capture from Claude Code transcripts | Yes | No — browsing captured memory works |
+| Session capture from agent transcripts | Yes | No — browsing captured memory works |
 
 On mobile the settings tab collapses the desktop-only items into one
 *🖥 Desktop-only features* note.

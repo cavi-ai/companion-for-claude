@@ -134,15 +134,10 @@ test("06 PDF source import: a 10 MiB document stays in the live renderer", async
   expect(consoleFailures.filter((failure) => /out of memory|renderer|unhandled/i.test(failure))).toEqual([]);
 });
 
-test("07 clean up format: a v1 outline converts and renders References", async () => {
+test("07 outline: a tracked section renders References", async () => {
   const desk = deskLocator();
   await desk.getByLabel("Active research project").selectOption("Research/Gamma/Project.md");
   await expect(desk.getByRole("heading", { name: "Gamma research" })).toBeVisible();
-  await desk.getByRole("button", { name: "Clean up format", exact: true }).click();
-  await expect(desk.getByRole("button", { name: "Clean up format", exact: true })).toHaveCount(0);
-  const converted = await readVaultFile("Research/Gamma/Documents/Outline.md");
-  expect(converted).not.toContain("cavi:draft-section");
-  expect(converted).toContain("claude-provenance");
   await harness.page.evaluate(async () => {
     const app = (window as unknown as { app: { vault: { getAbstractFileByPath(path: string): unknown }; workspace: { getLeaf(value: boolean): { openFile(file: unknown, state?: unknown): Promise<void> } } } }).app;
     const file = app.vault.getAbstractFileByPath("Research/Gamma/Documents/Outline.md");
@@ -171,7 +166,6 @@ test("08 draft section: a previewed section is accepted into clean prose", async
   await expect(desk.locator(".cc-desk-document-progress")).toContainText("1 of 1 section drafted");
   const accepted = await readVaultFile("Research/Gamma/Documents/Outline.md");
   expect(accepted).toContain(`## Gamma claim\n\n${sentence}`);
-  expect(accepted).not.toContain("cavi:draft-section");
   const provider = /"provider":\s*"([^"]+)"/.exec(accepted)?.[1];
   expect(provider).toBeTruthy();
   expect(provider).not.toBe("companion");

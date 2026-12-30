@@ -109,6 +109,7 @@ function rig(over: { ontology?: string[] } = {}): Rig {
     activity: () => activity,
     router: () => ({ complete }) as never,
     ontology: () => (over.ontology ? ({ resolved: () => new Map(over.ontology!.map((name) => [name, {}])) } as never) : null),
+    batchRuns: () => ({ enabled: () => false, start: async () => ({ handled: new Map(), waiting: [], rest: [] }) }),
   });
   return { app, flows, settings, activity, complete, ontologyTypes: over.ontology ?? null };
 }

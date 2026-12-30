@@ -39,12 +39,12 @@ export function toOllamaMessages(messages: ApiMessage[]): OllamaMessage[] {
   return out;
 }
 
-export function buildOllamaRequestBody(req: CompletionRequest, defaultModel: string): string {
+export function buildOllamaRequestBody(req: CompletionRequest, model: string): string {
   return JSON.stringify({
-    model: req.model || defaultModel,
+    model,
     stream: true,
     ...(req.responseFormat === "json" ? { format: req.responseSchema ?? "json" } : {}),
-    // Thinking models (qwen3 etc.) burn the whole token budget on reasoning
+    // Thinking models burn the whole token budget on reasoning
     // before emitting any content; utility extractions disable it explicitly.
     ...(req.thinking?.type === "disabled" ? { think: false } : {}),
     ...(req.tools && req.tools.length > 0

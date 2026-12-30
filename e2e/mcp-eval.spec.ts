@@ -77,8 +77,8 @@ test("the read-only MCP bridge holds its mcp-eval readiness baseline", async () 
   await test.info().attach("mcpeval.report.json", { path: reportPath, contentType: "application/json" });
   expect(run.code, run.stderr).toBe(0);
 
-  // The report is deterministic: any change in score or lost checks must land with a regenerated baseline.
+  // Gate the score and the complete set of lost checks for the pinned evaluator standard.
   const current = JSON.parse(run.stdout) as Report;
-  const baseline = JSON.parse(await readFile(BASELINE, "utf8")) as Report;
-  expect(readiness(current), `mcpeval report: ${reportPath}`).toEqual(readiness(baseline));
+  const baseline = JSON.parse(await readFile(BASELINE, "utf8")) as ReturnType<typeof readiness>;
+  expect(readiness(current), `mcpeval report: ${reportPath}`).toEqual(baseline);
 });

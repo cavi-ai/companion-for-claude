@@ -2,11 +2,10 @@ import { App, clearNotices, FakeElement, getLastOpenedModal, getNoticeMessages, 
 import { describe, expect, it, vi } from "vitest";
 import { ActivityStore } from "../../src/activity/store";
 import type ClaudeCompanionPlugin from "../../src/main";
-import { DEFAULT_SETTINGS } from "../../src/types";
 import { ChatView } from "../../src/view/ChatView";
 import type { CompanionChromeDependencies } from "../../src/view/companionChrome";
 import { conversationFakes } from "../fakes/conversations";
-import { curatedModels } from "../fakes/curatedModels";
+import { CHOSEN_MODEL, noPrices, reportedCatalogs } from "../fakes/modelCatalogs";
 
 const memoryFake = { captureConversation: vi.fn(async () => undefined) };
 
@@ -19,14 +18,14 @@ function plugin(overrides: Record<string, unknown> = {}, fakes = conversationFak
   return {
     app,
     settings: fakes.settings,
-    claudeModels: curatedModels, router: () => ({
+    modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
       chatBackend: "claude",
       anthropic: { hasCredentials: () => true },
       claudeCli: { hasCredentials: () => false },
       chatCapabilities: () => ({ agentActions: false, claudeControls: true, metered: true, local: false, cli: false }),
       chatToolCapable: async () => false,
       chatReasoningActive: async () => false,
-      chatProvider: () => ({ provider: { id: "anthropic" }, model: DEFAULT_SETTINGS.model }),
+      chatProvider: () => ({ provider: { id: "anthropic" }, model: CHOSEN_MODEL }),
     }),
     mcpStats: () => ({ running: false, port: null, activeRequests: 0, handledRequests: 0 }),
     shell: () => ({ companionChrome: () => chromeDeps }),

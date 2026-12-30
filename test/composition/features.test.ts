@@ -106,7 +106,10 @@ function rig() {
     cliTurnRunner: m.cliTurnRunner,
     registerEvent: m.registerEvent,
     registerInterval: m.registerInterval,
-    claudeModels: () => ({ models: () => [{ id: "m", label: "M" }] }),
+    modelCatalogs: () => ({
+      claude: { models: () => [{ id: "m", label: "M" }], capabilitiesForRequest: async (model: string) => `capabilities of ${model}` },
+      "claude-cli": { models: () => [{ id: "c", label: "C" }] },
+    }),
     desktopIntegrations: () => ({ open: m.open }),
     views: () => ({ activateView: m.activateView, syncInboxBadge: m.syncInboxBadge }),
     shell: () => ({
@@ -236,7 +239,7 @@ describe("buildResearch", () => {
     expect(call("research", "settings")).toBe(h.settings);
     expect(call("research", "activity")).toBe(h.activity);
     expect(call("research", "router")).toBe("router");
-    expect(call("research", "claudeModels")).toEqual([{ id: "m", label: "M" }]);
+    expect(call("research", "listedModels")).toEqual([{ id: "m", label: "M" }, { id: "c", label: "C" }]);
     expect(d.build).toBe(build);
     expect(await call("research", "activateView")).toBe("activated");
     expect(m.activateView).toHaveBeenCalledTimes(1);
@@ -283,6 +286,7 @@ describe("buildOrders", () => {
     await call("orders", "persist");
     expect(m.persist).toHaveBeenCalledTimes(1);
     expect(call("orders", "router")).toBe("router");
+    expect(await call("orders", "modelCapabilitiesForRequest", "m")).toBe("capabilities of m");
     const promptOpts = { agent: true };
     expect(call("orders", "composeSystemPrompt", promptOpts)).toBe("prompt");
     expect(m.composeSystemPrompt).toHaveBeenCalledWith(promptOpts);

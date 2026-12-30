@@ -3,7 +3,7 @@ import { parse } from "yaml";
 import { conform } from "../../src/ontology/conform";
 import { PLUGIN_NOTE_TYPES } from "../../src/ontology/pluginTypes";
 import { resolveTypes } from "../../src/ontology/schema";
-import { planSeed, schemaNoteContent, SEED_TYPES, seedFiles } from "../../src/ontology/seed";
+import { planSeed, SEED_TYPES, seedFiles } from "../../src/ontology/seed";
 import { renderResearchRecord } from "../../src/research/render";
 import { renderMemoryNote } from "../../src/memory/consolidate";
 import { renderDistilledNote } from "../../src/conversations/distill";
@@ -74,38 +74,12 @@ describe("seeded ontology matches what the plugin writes", () => {
 
 describe("planSeed", () => {
   const files = seedFiles();
-  const v2 = (name: string) => files.find((f) => f.fileName === `${name}.md`)!.content;
 
   it("creates every missing schema note", () => {
-    expect(planSeed(() => null).map((w) => [w.fileName, w.upgrade])).toEqual(files.map((f) => [f.fileName, false]));
+    expect(planSeed(() => false)).toEqual(files);
   });
 
-  it("upgrades an unedited source schema to declare curation status", () => {
-    const previous = v2("source")
-      .replace("\nversion: 2\n", "\nversion: 1\n")
-      .replace('\n  - key: curation_status\n    type: "string"', "");
-    expect(planSeed((fileName) => fileName === "source.md" ? previous : v2(fileName.slice(0, -3))))
-      .toEqual([{ fileName: "source.md", content: v2("source"), upgrade: true }]);
-  });
-
-  it("upgrades an unedited version 1 research schema and leaves edited or current ones alone", () => {
-    const v1Claim = schemaNoteContent({
-      name: "claim", version: 1, extendsType: "entity",
-      properties: [
-        { key: "proposition", type: "string", required: true },
-        { key: "confidence", type: "string", required: true },
-        { key: "reviewState", type: "string", required: true },
-        { key: "limitations", type: "string[]", required: true },
-      ],
-      relations: [
-        { key: "supports", targets: ["evidence"], description: "evidence supporting this claim" },
-        { key: "challenges", targets: ["evidence"], description: "evidence challenging this claim" },
-        { key: "contextualizes", targets: ["evidence"], description: "evidence providing context for this claim" },
-        { key: "project", targets: ["research-project"], description: "owning research project" },
-      ],
-    });
-    const current = (fileName: string): string | null =>
-      fileName === "claim.md" ? v1Claim : fileName === "evidence.md" ? `${v2("evidence")}edited` : files.find((f) => f.fileName === fileName)!.content;
-    expect(planSeed(current)).toEqual([{ fileName: "claim.md", content: v2("claim"), upgrade: true }]);
+  it("leaves every existing schema note alone", () => {
+    expect(planSeed((fileName) => fileName !== "claim.md")).toEqual(files.filter((f) => f.fileName === "claim.md"));
   });
 });

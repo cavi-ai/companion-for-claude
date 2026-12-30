@@ -59,13 +59,13 @@ describe("bm25Score", () => {
   const corpus = { docs: 100, avgLength: 1000, df: [2, 90] };
 
   it("weights a rare term above a common one", () => {
-    const rare = bm25Score({ counts: [1, 0], inPath: [false, false], inTags: [false, false], length: 1000, firstIdx: 0 }, corpus);
-    const common = bm25Score({ counts: [0, 1], inPath: [false, false], inTags: [false, false], length: 1000, firstIdx: 0 }, corpus);
+    const rare = bm25Score({ counts: [1, 0], inPath: [false, false], inTags: [false, false], length: 1000 }, corpus);
+    const common = bm25Score({ counts: [0, 1], inPath: [false, false], inTags: [false, false], length: 1000 }, corpus);
     expect(rare).toBeGreaterThan(common * 5);
   });
 
   it("saturates repetition and normalizes by length", () => {
-    const at = (count: number, length: number) => bm25Score({ counts: [count, 0], inPath: [false, false], inTags: [false, false], length, firstIdx: 0 }, corpus);
+    const at = (count: number, length: number) => bm25Score({ counts: [count, 0], inPath: [false, false], inTags: [false, false], length }, corpus);
     expect(at(50, 1000) / at(1, 1000)).toBeLessThan(2.5);
     expect(at(1, 200)).toBeGreaterThan(at(1, 20_000));
   });

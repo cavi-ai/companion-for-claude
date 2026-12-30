@@ -13,7 +13,6 @@ declare module "obsidian" {
   export const getLastMenu: typeof Fake.getLastMenu;
   export const clearMenus: typeof Fake.clearMenus;
   export const openSettingTab: typeof Fake.openSettingTab;
-  export const setApiVersion: typeof Fake.setApiVersion;
 
   interface Vault {
     seed(path: string, content: string, opts?: Parameters<Fake.App["vault"]["seed"]>[2]): TFile;

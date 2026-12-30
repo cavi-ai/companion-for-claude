@@ -1,16 +1,19 @@
 import { hasPathTraversal } from "../paths";
+import { sanitizeFileName } from "../artifacts/parse";
+import { fnv1aHex } from "../hashing";
 import { buildProjectSnapshot, compareCodeUnits, type ProjectSnapshot } from "./graph";
-import { canonicalSourceId, findDuplicate } from "./identity";
+import { canonicalSourceId, findDuplicate, normalizeUrl } from "./identity";
 import { parseResearchCandidate, parseResearchRecord, type ResearchNoteInput } from "./parse";
 import { renderResearchRecord } from "./render";
 import { upsertInterpretation } from "./interpretation";
 import { renderEvidenceOutline } from "./outline";
-import { applyDraftSection, convertV1Document, draftMarkdownFingerprint, parseDraftSections, type DraftSectionEnvelope, type DraftSectionParseResult, type ParsedDraftSection } from "./draftSections";
+import { applyDraftSection, draftMarkdownFingerprint, parseDraftSections, type DraftSectionEnvelope, type DraftSectionParseResult, type ParsedDraftSection } from "./draftSections";
 import type { DraftGroundingPacket } from "./draftGrounding";
 import { validateRevisionResponse, type RevisionRequest } from "./revisionPolicy";
 import type {
   ClaimRecord,
   EvidenceRecord,
+  QuestionRecord,
   ResearchDocumentRecord,
   ResearchProjectRecord,
   ResearchRecord,
@@ -27,6 +30,8 @@ import { frontmatterBlock } from "../markdown/frontmatter";
 export interface ResearchRepositoryIO {
   listMarkdown(): Promise<ResearchNoteInput[]>;
   listProjectMarkdown?(projectPath: string): Promise<ResearchNoteInput[]>;
+  pathExists?(path: string): boolean;
+  fillWebCapture?(source: ResearchSourceRecord, text: string, fingerprint: string, metadata: Pick<ResearchSourceRecord, "authors" | "published">): Promise<void>;
   createWithParents(path: string, content: string): Promise<void>;
   updateFrontmatter(path: string, mutator: (frontmatter: Record<string, unknown>) => void): Promise<void>;
   updateText?(path: string, updater: (content: string) => string): Promise<void>;
@@ -58,7 +63,7 @@ export interface ImportSourceInput {
   discoveryProvenance?: DiscoverySourceProvenance[];
 }
 
-export type ImportSourceResult = { kind: "created"; path: string } | { kind: "duplicate"; path: string };
+export type ImportSourceResult = { kind: "created"; path: string } | { kind: "duplicate"; path: string; captured?: true };
 
 export interface LoadProjectOptions {
   /** Re-read binary assets to detect source drift. Expensive; use only for an explicit audit. */
@@ -118,7 +123,7 @@ function safePath(path: string): string {
 
 function safeTitle(title: string): string {
   const value = title.trim();
-  if (!value || value === "." || value === ".." || /[\\/\0\r\n]/.test(value)) throw new Error(`Unsafe research title: ${title}`);
+  if (!value || value === "." || hasPathTraversal(value) || /[\\\0\r\n]/.test(value)) throw new Error(`Unsafe research title: ${title}`);
   return value;
 }
 
@@ -135,7 +140,13 @@ function projectFolder(projectPath: string): string {
 }
 
 function recordPath(project: string, type: keyof typeof LAYOUT, title: string): string {
-  return `${projectFolder(project)}/${LAYOUT[type]}/${safeTitle(title)}.md`;
+  // Preserve the citation title in YAML. Only the file stem must be link-safe.
+  const full = safeTitle(title);
+  const name = sanitizeFileName(full, 81);
+  // Keep filenames stable across retries and distinguish long titles sharing a prefix.
+  const stem = name.length <= 80 ? name : name.slice(0, 71).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + "-" + fnv1aHex(full);
+  if (stem.startsWith(".")) throw new Error("Research title would create a hidden file");
+  return `${projectFolder(project)}/${LAYOUT[type]}/${stem}.md`;
 }
 
 function parentFolder(path: string): string {
@@ -152,18 +163,37 @@ async function contentFingerprint(content: string | Uint8Array): Promise<string>
   return `sha256:${[...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
-const binaryFingerprintRefreshes = new WeakMap<object, Map<string, Promise<string | undefined>>>();
+interface RepositoryOperations {
+  binaryRefreshes: Map<string, Promise<string | undefined>>;
+  projectWrites: Map<string, Promise<unknown>>;
+}
+
+const pendingOperations = new WeakMap<object, RepositoryOperations>();
 
 export class ResearchRepository {
   private readonly binaryRefreshes: Map<string, Promise<string | undefined>>;
+  private readonly projectWrites: Map<string, Promise<unknown>>;
 
-  constructor(private readonly io: ResearchRepositoryIO, refreshScope: object = io) {
-    let refreshes = binaryFingerprintRefreshes.get(refreshScope);
-    if (!refreshes) {
-      refreshes = new Map();
-      binaryFingerprintRefreshes.set(refreshScope, refreshes);
+  constructor(private readonly io: ResearchRepositoryIO, scope: object = io) {
+    let operations = pendingOperations.get(scope);
+    if (!operations) {
+      operations = { binaryRefreshes: new Map(), projectWrites: new Map() };
+      pendingOperations.set(scope, operations);
     }
-    this.binaryRefreshes = refreshes;
+    this.binaryRefreshes = operations.binaryRefreshes;
+    this.projectWrites = operations.projectWrites;
+  }
+
+  /** Serialize duplicate checks and writes across repository instances for one project. */
+  private async serializeProjectWrite<T>(project: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.projectWrites.get(project) ?? Promise.resolve();
+    const write = previous.then(task, task);
+    this.projectWrites.set(project, write);
+    try {
+      return await write;
+    } finally {
+      if (this.projectWrites.get(project) === write) this.projectWrites.delete(project);
+    }
   }
 
   private refreshBinaryFingerprint(asset: string): Promise<string | undefined> {
@@ -246,9 +276,42 @@ export class ResearchRepository {
     return record;
   }
 
+  async createQuestion(title: string, properties: Record<string, unknown>, notes: string, tags: string[], folder?: string): Promise<QuestionRecord> {
+    for (const key of Object.keys(properties)) {
+      if (!["project", "question", "status", "about"].includes(key)) throw new Error(`Put ${key} in the question body instead of properties.`);
+    }
+    const { record, issues } = parseResearchRecord({
+      path: "", frontmatter: { ...properties, type: "research-question", title }, body: notes,
+    });
+    if (record?.type !== "research-question" || issues.length) {
+      throw new Error(issues.map(({ message }) => message).join(". "));
+    }
+    const path = recordPath(record.project, record.type, record.title);
+    if (folder !== undefined && folder !== parentFolder(path)) throw new Error(`Use folder ${parentFolder(path)} or omit folder.`);
+    return this.serializeProjectWrite(record.project, async () => {
+      const snapshot = await this.loadProject(record.project);
+      if (record.about && ![snapshot.project, ...snapshot.sources, ...snapshot.evidence, ...snapshot.claims, ...snapshot.questions, ...snapshot.documents]
+        .some((item) => item.path === record.about)) throw new Error("about must link to a record in this project");
+      const existing = snapshot.questions.find((item) => item.question === record.question && item.about === record.about);
+      if (existing) throw new Error(`Research question already exists: ${existing.path}`);
+      const question = { ...record, path };
+      await this.createRecord(question, { notes, tags });
+      return question;
+    });
+  }
+
   async importSource(projectPath: string, input: ImportSourceInput): Promise<ImportSourceResult> {
-    const authors = input.authors ? [...input.authors] : undefined;
-    const provenance = input.discoveryProvenance?.map(({ adapter, externalId }) => ({ adapter, externalId }));
+    const snapshot: ImportSourceInput = {
+      ...input,
+      ...(input.authors ? { authors: [...input.authors] } : {}),
+      ...(input.discoveryProvenance ? { discoveryProvenance: input.discoveryProvenance.map(({ adapter, externalId }) => ({ adapter, externalId })) } : {}),
+      ...(input.capturedContent instanceof Uint8Array ? { capturedContent: input.capturedContent.slice() } : {}),
+    };
+    return this.serializeProjectWrite(projectPath, () => this.writeSource(projectPath, snapshot));
+  }
+
+  private async writeSource(projectPath: string, input: ImportSourceInput): Promise<ImportSourceResult> {
+    const { authors, discoveryProvenance: provenance } = input;
     const project = await this.loadProject(projectPath);
     if (input.asset) safePath(input.asset);
     if (input.capturedContent instanceof Uint8Array && !input.asset) throw new Error("Binary source capture requires an asset path");
@@ -285,6 +348,13 @@ export class ResearchRepository {
     const canonicalId = canonicalSourceId(candidate);
     if (canonicalId) candidate.canonicalId = canonicalId;
     const duplicate = findDuplicate(candidate, project.sources);
+    if (duplicate?.sourceKind === "web" && candidate.sourceKind === "web" && duplicate.url && candidate.url
+        && normalizeUrl(duplicate.url) === normalizeUrl(candidate.url)
+        && !duplicate.asset && !duplicate.contentFingerprint && duplicate.capturedContent === undefined
+        && candidate.capturedContent?.trim() && fingerprint && this.io.fillWebCapture) {
+      await this.io.fillWebCapture(duplicate, candidate.capturedContent, fingerprint, candidate);
+      return { kind: "duplicate", path: duplicate.path, captured: true };
+    }
     if (duplicate) return { kind: "duplicate", path: duplicate.path };
     await this.createRecord(candidate);
     return { kind: "created", path: candidate.path };
@@ -377,21 +447,6 @@ export class ResearchRepository {
     await this.acceptDraftSection(input);
   }
 
-  async convertDocumentFormat(documentPath: string): Promise<number> {
-    safePath(documentPath);
-    if (!/\/Documents\/[^/]+\.md$/.test(documentPath)) throw new Error(`Research document is outside canonical layout: ${documentPath}`);
-    if (!this.io.updateText) throw new Error("Atomic research document updates are unavailable");
-    let converted = 0;
-    await this.io.updateText(documentPath, (current) => {
-      const frontmatter = frontmatterBlock(current);
-      if (!frontmatter || !/^type:\s*["']?research-document["']?\s*$/m.test(frontmatter.yaml)) throw new Error(`Research record is not a document: ${documentPath}`);
-      const result = convertV1Document(current.slice(frontmatter.end));
-      converted = result.converted;
-      return converted ? `${current.slice(0, frontmatter.end)}${result.document}` : current;
-    });
-    return converted;
-  }
-
   async loadDraftSections(documentPath: string): Promise<DraftSectionParseResult> {
     safePath(documentPath);
     if (!/\/Documents\/[^/]+\.md$/.test(documentPath)) throw new Error(`Research document is outside canonical layout: ${documentPath}`);
@@ -402,14 +457,22 @@ export class ResearchRepository {
     return parseDraftSections(note.body);
   }
 
-  private async createRecord(record: ResearchRecord): Promise<void> {
+  private async createRecord(record: ResearchRecord, detail?: { notes: string; tags: string[] }): Promise<void> {
     safePath(record.path);
     const folder = projectFolder(record.type === "research-project" ? record.path : record.project);
     const expectedParent = record.type === "research-project" ? folder : `${folder}/${LAYOUT[record.type]}`;
     if (parentFolder(record.path) !== expectedParent) throw new Error(`Research record is outside canonical layout: ${record.path}`);
     if (record.type === "research-project" && record.project !== record.path) throw new Error(`Research project must link to itself: ${record.path}`);
+    if ((record.type === "claim" || record.type === "evidence" || record.type === "research-source") && !record.title.includes("/")) {
+      const originalPath = `${expectedParent}/${record.title}.md`;
+      if (record.path !== originalPath) {
+        const exists = this.io.pathExists?.(originalPath)
+          ?? (await (this.io.listProjectMarkdown?.(record.project) ?? this.io.listMarkdown())).some(({ path }) => path === originalPath);
+        if (exists) throw new Error(`Research record already exists: ${originalPath}`);
+      }
+    }
     try {
-      await this.io.createWithParents(record.path, renderResearchRecord(record));
+      await this.io.createWithParents(record.path, renderResearchRecord(record, detail));
     } catch (error) {
       if (error instanceof Error && /already exists/i.test(error.message)) throw new Error(`Research record already exists: ${record.path}`, { cause: error });
       throw error;

@@ -112,7 +112,7 @@ export function buildBaseFile(base: ProposedBase): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** Legacy statement arrays are AND-ed; everything else is already a filter. */
+/** A statement array is AND-ed; everything else is already a filter. */
 function normalizeFilter(f: string[] | ProposedFilter): ProposedFilter {
   return Array.isArray(f) ? { and: f } : f;
 }

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { strFromU8, unzipSync } from "fflate";
 import { buildExtensionBundle, connectionFileBody, connectionFilePath, EXTENSION_VERSION } from "../src/integrations/desktopExtension";
+import { mcpMessage } from "../test/fakes/mcpClient";
 import { expect, test } from "./fixtures";
 
 async function freePort(): Promise<number> {
@@ -67,13 +68,12 @@ test("the Claude Desktop extension's server finds Companion's live bridge throug
     const { env, file } = connectionHome();
     writeFileSync(file, connectionFileBody(`http://127.0.0.1:${port}/mcp`, token));
     const replies = await runExtension(buildExtensionBundle(EXTENSION_VERSION), env, [
-      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-ai", version: "1" } } },
-      { jsonrpc: "2.0", method: "notifications/initialized" },
-      { jsonrpc: "2.0", id: 2, method: "tools/list" },
-      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "vault_search", arguments: { query: "estuary" } } },
+      mcpMessage(1, "server/discover"),
+      mcpMessage(2, "tools/list"),
+      mcpMessage(3, "tools/call", { name: "vault_search", arguments: { query: "estuary" } }),
     ]);
     expect(replies.map((reply) => reply.id)).toEqual([1, 2, 3]);
-    expect(replies[0]!.result.serverInfo.name).toBe("obsidian-vault");
+    expect(replies[0]!.result._meta["io.modelcontextprotocol/serverInfo"].name).toBe("obsidian-vault");
     expect((replies[1]!.result.tools as Array<{ name: string }>).map((tool) => tool.name)).toContain("vault_search");
     expect(JSON.stringify(replies[2]!.result)).toContain("Notes/Heron.md");
   } finally {
@@ -109,18 +109,22 @@ test("the extension starts while Obsidian is closed and answers a vault tool onc
     chmodSync(opener, 0o755);
     const extensionEnv = { ...env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
     const replies = await runExtension(buildExtensionBundle(EXTENSION_VERSION), extensionEnv, [
-      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-ai", version: "1" } } },
-      { jsonrpc: "2.0", method: "notifications/initialized" },
-      { jsonrpc: "2.0", id: 2, method: "tools/list" },
-      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "vault_search", arguments: { query: "estuary" } } },
+      mcpMessage(1, "server/discover"),
+      mcpMessage("listen", "subscriptions/listen", { notifications: { toolsListChanged: true } }),
+      mcpMessage(2, "tools/list"),
+      mcpMessage(3, "tools/call", { name: "vault_search", arguments: { query: "estuary" } }),
     ]);
-    expect(replies.find((reply) => reply.id === 1)!.result.serverInfo.name).toBe("obsidian-vault");
-    expect(replies.find((reply) => reply.id === 2)!.result).toEqual({ tools: [] });
+    expect(replies.find((reply) => reply.id === 1)!.result._meta["io.modelcontextprotocol/serverInfo"].name).toBe("obsidian-vault");
+    expect(replies.find((reply) => reply.id === 2)!.result).toMatchObject({ resultType: "complete", tools: [] });
     const uri = "obsidian://open?vault=Field%20Notes";
     expect(existsSync(argsFile) ? readFileSync(argsFile, "utf8").trim().split("\n") : [])
       .toEqual(platform === "linux" ? [uri] : ["-g", uri]);
     expect(JSON.stringify(replies.find((reply) => reply.id === 3)!.result)).toContain("Notes/Heron.md");
-    expect(replies).toContainEqual({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+    expect(replies).toContainEqual({
+      jsonrpc: "2.0",
+      method: "notifications/tools/list_changed",
+      params: { _meta: { "io.modelcontextprotocol/subscriptionId": "listen" } },
+    });
   } finally {
     await harness.close();
   }

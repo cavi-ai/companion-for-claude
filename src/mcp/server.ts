@@ -1,5 +1,5 @@
-import { handleRpc, validateRequest, err, RPC, SUPPORTED_PROTOCOL_VERSIONS, type JsonRpcResponse, type ServerInfo, type McpToolDef, type ResourceProvider, type PromptProvider, type ToolResult } from "./protocol";
-import { HIDDEN_RESEARCH_TOOL_ALIASES } from "../research/tools";
+import { handleRpc, requestMetadataError, validateRequest, err, RPC, type JsonRpcResponse, type McpRequestHeaders, type ServerInfo, type McpToolDef, type ResourceProvider, type PromptProvider, type ToolResult } from "./protocol";
+import { isRecord } from "../records";
 
 /** What the bridge serves: VaultTools, or a facade over it. */
 export interface ToolRegistry {
@@ -29,7 +29,6 @@ export interface McpServerConfig {
 
 export type LogFn = (level: "info" | "error", message: string) => void;
 
-const MAX_SESSIONS = 256;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
 class BodyTooLargeError extends Error {
@@ -52,13 +51,11 @@ export class McpHttpServer {
   private stopRequested = false;
   private activeRequests = 0;
   private handledRequests = 0;
-  private sessions = new Set<string>();
 
   constructor(
     private config: McpServerConfig,
     private tools: ToolRegistry,
     private log: LogFn = () => {},
-    private hiddenTools: ReadonlySet<string> = HIDDEN_RESEARCH_TOOL_ALIASES,
   ) {}
 
   isRunning(): boolean {
@@ -124,7 +121,6 @@ export class McpHttpServer {
       return;
     }
     this.server = null;
-    this.sessions.clear();
     await new Promise<void>((resolve) => s.close(() => resolve()));
     this.stopRequested = false;
     this.log("info", "MCP server stopped");
@@ -133,9 +129,8 @@ export class McpHttpServer {
   private setCors(res: ServerResponse, origin: string): void {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
-    res.setHeader("Access-Control-Allow-Headers", "content-type, authorization, mcp-session-id, mcp-protocol-version");
-    res.setHeader("Access-Control-Allow-Methods", "POST, DELETE, OPTIONS");
-    res.setHeader("Access-Control-Expose-Headers", "mcp-session-id");
+    res.setHeader("Access-Control-Allow-Headers", "content-type, authorization, mcp-protocol-version, mcp-method, mcp-name");
+    res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
   }
 
   private authorized(req: IncomingMessage): boolean {
@@ -197,52 +192,18 @@ export class McpHttpServer {
     }
 
     if (!this.authorized(req)) {
-      res.writeHead(401, { "content-type": "application/json" });
+      res.writeHead(401, {
+        "content-type": "application/json",
+        "www-authenticate": 'Bearer realm="obsidian-vault"',
+      });
       res.end(JSON.stringify({ error: "Unauthorized: missing or invalid bearer token." }));
       return;
     }
 
-    const version = headerValue(req, "mcp-protocol-version");
-    if (version && !(SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(version)) {
-      res.writeHead(400, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: `Unsupported MCP-Protocol-Version: ${version}` }));
-      return;
-    }
-
-    const sessionId = headerValue(req, "mcp-session-id");
-    if (sessionId !== undefined && !this.sessions.has(sessionId)) {
-      res.writeHead(404, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "Unknown session" }));
-      return;
-    }
-
-    if (req.method === "DELETE") {
-      if (sessionId === undefined) {
-        res.writeHead(404, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "No session" }));
-        return;
-      }
-      this.sessions.delete(sessionId);
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end("{}");
-      return;
-    }
-
-    // No server-initiated stream: the spec's alternative to opening SSE on GET.
-    if (req.method === "GET") {
-      res.writeHead(405, { "content-type": "application/json", allow: "POST, DELETE" });
-      res.end(JSON.stringify({ error: "Method not allowed" }));
-      return;
-    }
-
     if (req.method !== "POST") {
-      res.writeHead(405, { "content-type": "application/json" });
+      res.writeHead(405, { "content-type": "application/json", allow: "POST, OPTIONS" });
       res.end(JSON.stringify({ error: "Method not allowed" }));
       return;
-    }
-
-    if (sessionId !== undefined) {
-      this.touchSession(sessionId);
     }
 
     let body: string;
@@ -255,7 +216,7 @@ export class McpHttpServer {
         res.end(JSON.stringify({ error: "Payload too large" }));
         return;
       }
-      this.send(res, err(null, RPC.PARSE_ERROR, "Could not read request body"));
+      this.send(res, 400, err(undefined, RPC.PARSE_ERROR, "Could not read request body"));
       return;
     }
 
@@ -263,84 +224,49 @@ export class McpHttpServer {
     try {
       parsed = JSON.parse(body);
     } catch {
-      this.send(res, err(null, RPC.PARSE_ERROR, "Invalid JSON"));
+      this.send(res, 400, err(undefined, RPC.PARSE_ERROR, "Invalid JSON"));
       return;
     }
 
-    // Support JSON-RPC batches.
-    if (Array.isArray(parsed)) {
-      const responses: JsonRpcResponse[] = [];
-      let session: string | undefined;
-      for (const item of parsed) {
-        const r = await this.dispatch(item, sessionId);
-        if (r.response) responses.push(r.response);
-        if (r.session) session = r.session;
-      }
-      if (responses.length === 0) {
-        res.writeHead(202); // notifications only, no body
-        res.end();
-        return;
-      }
-      this.send(res, responses, session);
-      return;
-    }
-
-    const { response, session } = await this.dispatch(parsed, sessionId);
+    const { status, response } = await this.dispatch(parsed, {
+      version: headerValue(req, "mcp-protocol-version"),
+      method: headerValue(req, "mcp-method"),
+      name: headerValue(req, "mcp-name"),
+    });
     if (response === null) {
       res.writeHead(202); // notification accepted, no body
       res.end();
       return;
     }
-    this.send(res, response, session);
+    this.send(res, status, response);
   }
 
-  private async dispatch(value: unknown, sessionId?: string): Promise<{ response: JsonRpcResponse | null; session?: string }> {
+  /** The reply and its HTTP status; a null response is an accepted notification. */
+  private async dispatch(value: unknown, headers: McpRequestHeaders): Promise<{ status: number; response: JsonRpcResponse | null }> {
     const { req, error } = validateRequest(value);
-    if (error || !req) return { response: err((value as { id?: string | number })?.id ?? null, error?.code ?? RPC.INVALID_REQUEST, error?.message ?? "Invalid request") };
+    if (error || !req) return { status: 400, response: err(readableId(value), error?.code ?? RPC.INVALID_REQUEST, error?.message ?? "Invalid request") };
+    const refused = requestMetadataError(req, headers);
+    if (refused) return { status: 400, response: err(req.id, refused.code, refused.message, refused.data) };
     try {
       const response = await handleRpc(req, {
         serverInfo: this.config.serverInfo,
         tools: this.tools.definitions(),
-        hiddenTools: this.hiddenTools,
         ...(this.config.resources ? { resources: this.config.resources } : {}),
         ...(this.config.prompts ? { prompts: this.config.prompts } : {}),
         call: (name, args) => (this.tools.output ? this.tools.output(name, args) : this.tools.call(name, args)),
       });
-      if (req.method === "initialize" && response && !response.error) {
-        // A live session that initializes again keeps its id; a new handshake opens one.
-        const session = sessionId ?? window.crypto.randomUUID();
-        this.registerSession(session);
-        return { response, session };
-      }
-      return { response };
+      return { status: response?.error?.code === RPC.METHOD_NOT_FOUND ? 404 : 200, response };
     } catch (e) {
       // Log the detail server-side; return a generic message so an unexpected
       // exception can't leak filesystem/internal detail to the client.
       this.log("error", `RPC error: ${e instanceof Error ? e.message : String(e)}`);
-      return { response: err(req.id, RPC.INTERNAL_ERROR, "Internal server error.") };
+      return { status: 200, response: err(req.id, RPC.INTERNAL_ERROR, "Internal server error.") };
     }
   }
 
-  private touchSession(sessionId: string): void {
-    this.sessions.delete(sessionId);
-    this.sessions.add(sessionId);
-  }
-
-  private registerSession(sessionId: string): void {
-    this.sessions.delete(sessionId);
-    while (this.sessions.size >= MAX_SESSIONS) {
-      const oldest = this.sessions.values().next().value;
-      if (oldest === undefined) break;
-      this.sessions.delete(oldest);
-    }
-    this.sessions.add(sessionId);
-  }
-
-  private send(res: ServerResponse, payload: unknown, session?: string): void {
-    const json = JSON.stringify(payload);
-    if (session) res.setHeader("Mcp-Session-Id", session);
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(json);
+  private send(res: ServerResponse, status: number, payload: JsonRpcResponse): void {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(payload));
   }
 }
 
@@ -351,6 +277,12 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+/** The id of a refused message, when it has a usable one. */
+function readableId(value: unknown): string | number | undefined {
+  const id = isRecord(value) ? value.id : undefined;
+  return typeof id === "string" || typeof id === "number" ? id : undefined;
 }
 
 function headerValue(req: IncomingMessage, name: string): string | undefined {

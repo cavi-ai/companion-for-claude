@@ -4,12 +4,17 @@ import { gzipSync, strToU8 } from "fflate";
 import ts from "typescript";
 import z85 from "../src/z85.json" with { type: "json" };
 
-const scriptExports = new Map([
-  ["vaultCli.ts", "COMPANION_VAULT_CLI_SOURCE"],
-  ["desktopExtension.ts", "PROXY_SOURCE"],
+const assetNames = new Map([
+  ["vaultCli.ts", ["COMPANION_VAULT_CLI_SOURCE"]],
+  ["desktopExtension.ts", ["PROXY_SOURCE"]],
+  ["bridgeClientSource.ts", ["BRIDGE_LOOPBACK_CHECK_SOURCE", "BRIDGE_PARSE_MESSAGES_SOURCE", "BRIDGE_LAUNCH_OBSIDIAN_SOURCE"]],
+  ["chapterMap.ts", ["CSS", "SCRIPT"]],
+  ["datasetExplorer.ts", ["CSS", "SCRIPT"]],
+  ["argumentMap.ts", ["CSS"]],
+  ["page.ts", ["BASE_CSS"]],
 ]);
 
-function encodeBytes(bytes) {
+export function encodeBytes(bytes) {
   // The last Z85 group is padded with zero bytes. The decoder receives the true length.
   const padded = Buffer.alloc(Math.ceil(bytes.length / 4) * 4);
   padded.set(bytes);
@@ -26,42 +31,49 @@ function encodeBytes(bytes) {
   return groups.join("");
 }
 
-function scriptPart(part) {
-  const raw = part.rawText ?? part.text;
+function compressedText(raw) {
   if (raw.length < 256) return JSON.stringify(raw);
   const gzip = gzipSync(strToU8(raw), { level: 9, mtime: 0 });
   return `inflateEmbeddedText(${JSON.stringify(encodeBytes(gzip))}, ${gzip.length})`;
 }
 
-function compressScript(source, filename) {
-  const file = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true);
-  const name = scriptExports.get(path.basename(filename));
-  const declaration = file.statements.filter(ts.isVariableStatement)
-    .flatMap((statement) => [...statement.declarationList.declarations])
-    .find((candidate) => ts.isIdentifier(candidate.name) && candidate.name.text === name);
-  const initializer = declaration?.initializer;
-  if (!initializer || !ts.isTaggedTemplateExpression(initializer) || initializer.tag.getText(file) !== "String.raw") {
-    throw new Error(`Expected a String.raw template for ${name} in ${filename}`);
+function compressedTemplate(file, initializer) {
+  if (ts.isNoSubstitutionTemplateLiteral(initializer)) return compressedText(initializer.text);
+  if (!ts.isTaggedTemplateExpression(initializer) || initializer.tag.getText(file) !== "String.raw") {
+    throw new Error(`Expected a static template or String.raw in ${file.fileName}`);
   }
-
   // Preserve the original interpolation expressions and their evaluation order.
   const { template } = initializer;
+  const scriptPart = (part) => compressedText(part.rawText ?? part.text);
   const interpolate = (expression) => "${" + expression + "}";
   const parts = ts.isTemplateExpression(template)
     ? [interpolate(scriptPart(template.head)), ...template.templateSpans.flatMap(({ expression, literal }) => [
       interpolate(expression.getText(file)), interpolate(scriptPart(literal)),
     ])]
     : [interpolate(scriptPart(template))];
-  return 'import { inflateEmbeddedText } from "../embeddedText";\n' +
-    source.slice(0, initializer.getStart(file)) + "`" + parts.join("") + "`" + source.slice(initializer.end);
+  return "`" + parts.join("") + "`";
+}
+
+function compressAssets(source, filename) {
+  const file = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true);
+  const pending = new Set(assetNames.get(path.basename(filename)));
+  const declarations = file.statements.filter(ts.isVariableStatement)
+    .flatMap((statement) => [...statement.declarationList.declarations]);
+  // Replace from the end so earlier source offsets stay valid.
+  for (const { name, initializer } of declarations.reverse()) {
+    if (!initializer || !ts.isIdentifier(name) || !pending.delete(name.text)) continue;
+    source = source.slice(0, initializer.getStart(file)) + compressedTemplate(file, initializer) + source.slice(initializer.end);
+  }
+  if (pending.size) throw new Error(`Missing embedded asset ${[...pending].join(", ")} in ${filename}`);
+  return 'import { inflateEmbeddedText } from "../embeddedText";\n' + source;
 }
 
 export function compressedEmbeddedAssets() {
   return {
     name: "compressed-embedded-assets",
     setup(build) {
-      build.onLoad({ filter: /[/\\](?:vaultCli|desktopExtension)\.ts$/ }, async ({ path: filename }) => ({
-        contents: compressScript(await readFile(filename, "utf8"), filename),
+      build.onLoad({ filter: /[/\\](?:vaultCli|desktopExtension|bridgeClientSource|living[/\\](?:chapterMap|datasetExplorer|argumentMap|page))\.ts$/ }, async ({ path: filename }) => ({
+        contents: compressAssets(await readFile(filename, "utf8"), filename),
         loader: "ts",
         resolveDir: path.dirname(filename),
       }));

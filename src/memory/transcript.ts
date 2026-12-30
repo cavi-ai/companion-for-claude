@@ -28,6 +28,8 @@ export interface ToolAction {
 
 export interface SessionDigest {
   sessionId?: string;
+  /** Who answered, as the note names them; Claude when absent. */
+  assistant?: string;
   model?: string;
   gitBranch?: string;
   /** Absolute working directory the session ran in (used to scope to a vault). */
@@ -77,18 +79,20 @@ function isNoise(text: string): boolean {
   return NOISE_PREFIXES.some((p) => t.startsWith(p));
 }
 
-function toolTarget(name: string, input: Record<string, unknown>): string | undefined {
+export const clipTarget = (text: string): string => (text.length > MAX_TARGET ? `${text.slice(0, MAX_TARGET)}…` : text);
+
+export function toolTarget(name: string, input: Record<string, unknown>): string | undefined {
   const keys = FILE_TOOLS.has(name) ? ["file_path", "path", "notebook_path"] : TARGET_KEYS;
   for (const k of keys) {
     const v = str(input[k]);
-    if (v) return v.length > MAX_TARGET ? `${v.slice(0, MAX_TARGET)}…` : v;
+    if (v) return clipTarget(v);
   }
   return undefined;
 }
 
-/** Parse a raw .jsonl transcript into a structured, link-ready digest. */
-export function digestTranscript(jsonl: string): SessionDigest {
-  const d: SessionDigest = {
+export function emptyDigest(assistant?: string): SessionDigest {
+  return {
+    ...(assistant ? { assistant } : {}),
     userTurns: 0,
     assistantTurns: 0,
     prose: [],
@@ -97,6 +101,19 @@ export function digestTranscript(jsonl: string): SessionDigest {
     inputTokens: 0,
     outputTokens: 0,
   };
+}
+
+const PREVIEW_MAX = 120;
+
+/** The first line the user wrote, for the session picker. */
+export function previewOf(prose: ProseTurn[], fallback: string): string {
+  const first = prose.find((turn) => turn.role === "user")?.text ?? "";
+  return (first.split("\n")[0] || fallback).slice(0, PREVIEW_MAX);
+}
+
+/** Parse a raw .jsonl transcript into a structured, link-ready digest. */
+export function digestTranscript(jsonl: string): SessionDigest {
+  const d = emptyDigest();
   const files = new Set<string>();
 
   for (const line of jsonl.split("\n")) {

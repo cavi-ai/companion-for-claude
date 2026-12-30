@@ -12,20 +12,20 @@ describe("nodeReader (desktop fs reader, post-split)", () => {
     expect(defaultProjectsRoot()).toMatch(/[/\\]\.claude[/\\]projects$/);
   });
 
-  it("nodeSessionReader lists only .jsonl (id strips ext) and reads content", async () => {
-    const { nodeSessionReader } = await import("../src/memory/nodeReader");
+  it("nodeSessionFiles lists only .jsonl (id strips ext) and reads content", async () => {
+    const { nodeSessionFiles } = await import("../src/memory/nodeReader");
     const dir = await mkdtemp(join(tmpdir(), "cc-nodereader-"));
     await writeFile(join(dir, "abc.jsonl"), '{"cwd":"/x"}', "utf8");
     await writeFile(join(dir, "note.txt"), "ignored", "utf8");
 
-    const files = await nodeSessionReader.listFiles(dir);
+    const files = await nodeSessionFiles.listFiles(dir);
     expect(files.map((f) => f.id)).toEqual(["abc"]);
     expect(files[0].path).toBe(join(dir, "abc.jsonl"));
-    expect(await nodeSessionReader.read(files[0].path)).toBe('{"cwd":"/x"}');
+    expect(await nodeSessionFiles.read(files[0].path)).toBe('{"cwd":"/x"}');
   });
 
   it("missing project dir → [] (no throw)", async () => {
-    const { nodeSessionReader } = await import("../src/memory/nodeReader");
-    expect(await nodeSessionReader.listFiles(join(tmpdir(), "cc-does-not-exist-xyz"))).toEqual([]);
+    const { nodeSessionFiles } = await import("../src/memory/nodeReader");
+    expect(await nodeSessionFiles.listFiles(join(tmpdir(), "cc-does-not-exist-xyz"))).toEqual([]);
   });
 });

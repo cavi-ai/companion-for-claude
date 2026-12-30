@@ -66,7 +66,7 @@ export function buildClaudeArgv(i: CliArgvInput): string[] {
     "--setting-sources", "",
     "--permission-mode", "default",
     "--max-turns", String(i.maxTurns),
-    "--model", i.model,
+    ...(i.model ? ["--model", i.model] : []),
     "--append-system-prompt-file", i.systemPromptFile,
     "--mcp-config", mcpConfig,
     "--permission-prompt-tool", cliToolName(CLI_PERMISSION_TOOL),
@@ -74,6 +74,18 @@ export function buildClaudeArgv(i: CliArgvInput): string[] {
     ...(i.allowedTools.length > 0 ? ["--allowedTools", i.allowedTools.join(",")] : []),
   ];
 }
+
+/** Starts Claude Code for the initialize handshake alone: no tools, no user settings, no saved session. */
+export const CLAUDE_MODELS_ARGV: readonly string[] = [
+  "-p",
+  "--output-format", "stream-json",
+  "--input-format", "stream-json",
+  "--verbose",
+  "--tools", "",
+  "--strict-mcp-config",
+  "--setting-sources", "",
+  "--no-session-persistence",
+];
 
 export function buildClaudeCompletionArgv(i: { model: string; systemPromptFile?: string }): string[] {
   if (!i.systemPromptFile) throw new Error("systemPromptFile is required");

@@ -44,7 +44,7 @@ export function buildClipperSetup(host: ClipperSetupHost): ClipperFeature {
 
 export type OnboardingHost = Pick<
   ClaudeCompanionPlugin,
-  "app" | "connection" | "desktopIntegrations" | "ontology" | "refreshViews" | "router" | "saveSettings" | "secrets" | "semantic" | "settings" | "views"
+  "app" | "connection" | "desktopIntegrations" | "modelCatalogs" | "ontology" | "refreshViews" | "router" | "saveSettings" | "secrets" | "semantic" | "settings" | "testAcpCommand" | "views"
 >;
 
 export function buildOnboarding(host: OnboardingHost): Onboarding {
@@ -64,6 +64,8 @@ export function buildOnboarding(host: OnboardingHost): Onboarding {
         router: () => host.router(),
         connection: () => host.connection(),
         secrets: () => host.secrets(),
+        modelCatalogs: () => host.modelCatalogs(),
+        testAcpCommand: (command) => host.testAcpCommand(command),
         refreshViews: () => host.refreshViews(),
         openDesktopIntegrations: () => host.desktopIntegrations().open(),
         activateChat: () => { void host.views().activateView(); },
@@ -74,7 +76,7 @@ export function buildOnboarding(host: OnboardingHost): Onboarding {
   });
 }
 
-export type NoteFlowsHost = Pick<ClaudeCompanionPlugin, "activity" | "app" | "ontology" | "router" | "settings">;
+export type NoteFlowsHost = Pick<ClaudeCompanionPlugin, "activity" | "app" | "batchRuns" | "ontology" | "router" | "settings">;
 
 export function buildNoteFlows(host: NoteFlowsHost): NoteFlows {
   return new NoteFlows({
@@ -83,6 +85,7 @@ export function buildNoteFlows(host: NoteFlowsHost): NoteFlows {
     activity: () => host.activity,
     router: () => host.router(),
     ontology: () => host.ontology(),
+    batchRuns: () => host.batchRuns(),
   });
 }
 
@@ -102,6 +105,7 @@ export type ShellHost = Pick<
   ClaudeCompanionPlugin,
   | "activity"
   | "app"
+  | "batchRuns"
   | "chatLeafFor"
   | "clipperSetup"
   | "conversations"
@@ -120,6 +124,7 @@ export type ShellHost = Pick<
 export function buildShell(host: ShellHost): CompanionShell {
   return new CompanionShell({
     cancelTidy: (id) => host.noteFlows().cancel(id),
+    recoverBatch: (activityId, actionId) => host.batchRuns().recover(activityId, actionId),
     app: host.app,
     settings: () => host.settings,
     saveSettings: () => host.saveSettings(),
@@ -139,7 +144,7 @@ export function buildShell(host: ShellHost): CompanionShell {
 
 export type ResearchHost = Pick<
   ClaudeCompanionPlugin,
-  "activity" | "app" | "claudeModels" | "lastMarkdownFile" | "router" | "settings" | "shell" | "views"
+  "activity" | "app" | "lastMarkdownFile" | "modelCatalogs" | "router" | "settings" | "shell" | "views"
 >;
 
 export interface ResearchWiring {
@@ -152,7 +157,7 @@ export function buildResearch(host: ResearchHost, wiring: ResearchWiring): Resea
     settings: () => host.settings,
     activity: () => host.activity,
     router: () => host.router(),
-    claudeModels: () => host.claudeModels().models(),
+    listedModels: () => Object.values(host.modelCatalogs()).flatMap((catalog) => catalog.models()),
     build: wiring.build,
     activateView: () => host.views().activateView(),
     lastMarkdownFile: () => host.lastMarkdownFile,
@@ -188,6 +193,7 @@ export type OrdersHost = Pick<
   | "activity"
   | "agentTools"
   | "app"
+  | "modelCatalogs"
   | "cliTurnRunner"
   | "composeSystemPrompt"
   | "persist"
@@ -209,6 +215,7 @@ export function buildOrders(host: OrdersHost, wiring: OrdersWiring): OrdersFeatu
     activity: () => host.activity,
     persist: () => host.persist(),
     router: () => host.router(),
+    modelCapabilitiesForRequest: (model) => host.modelCatalogs().claude.capabilitiesForRequest(model),
     composeSystemPrompt: (opts) => host.composeSystemPrompt(opts),
     agentTools: () => host.agentTools(),
     cliTurnRunner: (opts) => host.cliTurnRunner(opts),
@@ -237,6 +244,11 @@ export function buildLivingSources(host: LivingSourcesHost): LivingSources {
     app: host.app,
     folder: () => host.settings.artifactFolder,
     selection: () => host.utilityRouting().resolveSession(),
+    lifecycleGuard: () => {
+      const routing = host.utilityRouting();
+      const generation = routing.lifecycleGeneration();
+      return () => routing.assertLifecycleActive(generation);
+    },
     // Page parsing needs a DOM; without one, video notes must carry their transcript.
     ...(typeof DOMParser === "undefined" ? {} : {
       transcript: (url: string) => fetchVideoTranscript(url, requestUrlCaptureIo(requestUrl, htmlToMarkdown)),
@@ -275,7 +287,7 @@ export function buildCliChat(host: CliChatHost, wiring: CliChatWiring): CliChatF
     promptTemplates: () => host.promptTemplates(),
     chatProjectFor: (id) => host.chatProjectFor(id),
     composeSystemPrompt: (opts) => host.composeSystemPrompt(opts),
-    setConversationCliSession: (id, sessionId) => host.setConversationCliSession(id, sessionId),
+    setConversationCliSession: (...binding) => host.setConversationCliSession(...binding),
     runtimeOverride: wiring.runtimeOverride,
   });
 }

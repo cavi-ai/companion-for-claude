@@ -2,10 +2,28 @@ import { describe, expect, it } from "vitest";
 import { describeOntology } from "../../src/ontology/describe";
 import { resolveTypes } from "../../src/ontology/schema";
 import { SEED_TYPES } from "../../src/ontology/seed";
+import { conform } from "../../src/ontology/conform";
+import { ontologyDigest } from "../../src/ontology/digest";
 
 const registry = () => resolveTypes(SEED_TYPES).resolved;
 
 describe("describeOntology", () => {
+  it("agrees on relation cardinality from tool discovery through prompt and conformance", () => {
+    const types = registry();
+    const type = types.get("research-question")!;
+    const question = { type: type.name, question: "When?", status: "open", project: "[[Study/Project.md]]" };
+    expect(describeOntology(types, type.name).types[0]!.relations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: "project", cardinality: "one", required: true }),
+      expect.objectContaining({ key: "about", cardinality: "one", required: false }),
+    ]));
+    expect(describeOntology(types, "claim").types[0]!.relations).toContainEqual(expect.objectContaining({ key: "supports", cardinality: "many" }));
+    expect(ontologyDigest([type])).toContain("project (one)");
+    expect(conform(question, type, () => undefined)).toMatchObject({ ok: true, fixed: question });
+    expect(conform({ ...question, project: undefined }, type, () => undefined).issues).toContainEqual(expect.objectContaining({ key: "project", kind: "missing-required" }));
+    const invalid = conform({ ...question, project: [question.project] }, type, () => undefined);
+    expect(invalid.issues).toContainEqual(expect.objectContaining({ key: "project", kind: "wrong-type" }));
+  });
+
   it("lists every type with its lineage, properties and relations", () => {
     const d = describeOntology(registry());
     expect(d.note).toBeUndefined();

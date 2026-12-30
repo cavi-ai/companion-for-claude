@@ -1,11 +1,13 @@
 import { chatBackendForRuntime } from "./runtimeBackend";
 import type { PluginSettings } from "../types";
 import type { Provider, ProviderId, TaskRole, CompletionRequest } from "./types";
-import { AnthropicProvider } from "./anthropic";
+import { AnthropicProvider, type AnthropicProviderOptions } from "./anthropic";
 import { OllamaProvider } from "./ollama";
+import { ollamaKey, supportsOllamaChat } from "./localModels";
 import { OpenAICompatProvider } from "./openaiCompat";
 import { DeviceProvider } from "./device";
 import { CliProvider } from "./cliProvider";
+import { acpBackend } from "../cli/backends/acp";
 import { agyBackend } from "../cli/backends/agy";
 import { claudeBackend } from "../cli/backends/claude";
 import { codexBackend } from "../cli/backends/codex";
@@ -13,7 +15,8 @@ import { opencodeBackend } from "../cli/backends/opencode";
 import type { CliBackend } from "../cli/backends/types";
 import type { CliRuntime } from "../cli/runtime";
 import { readAnthropicEnv, type AnthropicEnv } from "./env";
-import { resolveModelId } from "../claude/models";
+import { modelMissing, resolveModelId } from "../claude/models";
+import type { ModelCapabilities } from "../models/catalog";
 import {
   resolveUtilityForRuntime as applyUtilityRuntimePolicy,
   sanitizeEndpointForDisplay,
@@ -24,6 +27,7 @@ import {
   type UtilityRuntimeResolution,
 } from "./endpointPolicy";
 import { providerFailureMessage } from "./errorHints";
+import { RefusalError } from "./refusal";
 import type { ResearchModelStatus } from "../research/researchModel";
 
 export interface ProviderSelection {
@@ -50,7 +54,7 @@ export interface UtilityFallbackConsentContext {
   fallbackEndpoint: string;
 }
 
-type BufferedCompletionInput = {
+export type BufferedCompletionInput = {
   system: string;
   user: string;
   maxTokens?: number;
@@ -61,19 +65,22 @@ type BufferedCompletionInput = {
   signal?: AbortSignal;
 };
 
-/**
- * Settings migration for `utilityBackend`: a persisted `localUtilityEnabled`
- * (pre-split) maps to "ollama", anything else to the default ("claude").
- * Returns the backend to force, or undefined when the new key already exists.
- */
-export function migrateUtilityBackend(
-  persisted: Partial<{ utilityBackend: PluginSettings["utilityBackend"]; localUtilityEnabled: boolean }> | null | undefined,
-): PluginSettings["utilityBackend"] | undefined {
-  if (!persisted || "utilityBackend" in persisted) return undefined;
-  return persisted.localUtilityEnabled === true ? "ollama" : undefined;
+/** The provider request for a one-prompt completion. */
+export function completionRequest(model: string, req: BufferedCompletionInput): CompletionRequest {
+  return {
+    system: req.system,
+    model,
+    maxTokens: req.maxTokens ?? 1024,
+    temperature: req.temperature ?? 0,
+    messages: [{ role: "user", content: req.user }],
+    ...(req.responseFormat ? { responseFormat: req.responseFormat } : {}),
+    ...(req.responseSchema ? { responseSchema: req.responseSchema } : {}),
+    ...(req.thinking ? { thinking: req.thinking } : {}),
+    ...(req.signal ? { signal: req.signal } : {}),
+  };
 }
 
-export type CliBackendId = "claude-cli" | "codex-cli" | "opencode-cli" | "agy-cli";
+export type CliBackendId = "claude-cli" | "codex-cli" | "opencode-cli" | "agy-cli" | "acp-cli";
 
 export interface ChatCapabilities {
   /** In-chat vault actions are offered: Act on vault, Plan Mode, implement-from-reply. */
@@ -112,6 +119,7 @@ function streamUntilAbort(provider: Provider, req: CompletionRequest, signal: Ab
         },
         onDone: (full) => finish(() => resolve(typeof full === "string" ? full : text)),
         onError: (error) => finish(() => reject(error)),
+        onRefusal: (details) => finish(() => reject(new RefusalError(details))),
         onTruncated: () => finish(() => reject(new Error("The model reply was cut short. Retry with a smaller selection."))),
       })
       .then(
@@ -136,6 +144,7 @@ export class ProviderRouter {
   readonly codexCli: CliProvider;
   readonly opencodeCli: CliProvider;
   readonly agyCli: CliProvider;
+  readonly acpCli: CliProvider;
   private readonly cliProviders: Record<CliBackendId, CliProvider>;
   private readonly anthropicEnv: AnthropicEnv;
   private readonly utilityConsentIdentity = Object.freeze({});
@@ -143,7 +152,7 @@ export class ProviderRouter {
   constructor(
     private settings: PluginSettings,
     private utilitySelectionResolver?: UtilitySelectionResolver,
-    private options: { isMobile?: boolean; cliRuntime?: CliRuntime | null; cliProvider?: CliProvider; codexProvider?: CliProvider; opencodeProvider?: CliProvider; agyProvider?: CliProvider; deviceProvider?: Provider } = {},
+    private options: { isMobile?: boolean; cliRuntime?: CliRuntime | null; cliProvider?: CliProvider; codexProvider?: CliProvider; opencodeProvider?: CliProvider; agyProvider?: CliProvider; acpProvider?: CliProvider; deviceProvider?: Provider; modelCapabilities?: (modelId: string) => ModelCapabilities; refreshModelCatalog?: AnthropicProviderOptions["refreshModelCatalog"] } = {},
   ) {
     this.anthropicEnv = readAnthropicEnv();
     this.anthropic = new AnthropicProvider({
@@ -152,6 +161,10 @@ export class ProviderRouter {
       oauthToken: settings.oauthToken,
       baseUrl: settings.baseUrl,
       env: this.anthropicEnv,
+    }, {
+      ...(options.modelCapabilities ? { capabilities: options.modelCapabilities } : {}),
+      ...(options.refreshModelCatalog ? { refreshModelCatalog: options.refreshModelCatalog } : {}),
+      testModel: () => resolveModelId(settings.model, settings.customModel),
     });
     this.ollama = new OllamaProvider(settings.ollamaHost, settings.ollamaModel);
     this.openaiCompat = new OpenAICompatProvider(settings.openaiCompatHost, settings.openaiCompatModel, settings.openaiCompatKey);
@@ -161,16 +174,18 @@ export class ProviderRouter {
     this.codexCli = options.codexProvider ?? new CliProvider(codexBackend, runtime);
     this.opencodeCli = options.opencodeProvider ?? new CliProvider(opencodeBackend, runtime);
     this.agyCli = options.agyProvider ?? new CliProvider(agyBackend, runtime);
-    this.cliProviders = { "claude-cli": this.claudeCli, "codex-cli": this.codexCli, "opencode-cli": this.opencodeCli, "agy-cli": this.agyCli };
+    this.acpCli = options.acpProvider ?? new CliProvider(acpBackend, runtime);
+    this.cliProviders = { "claude-cli": this.claudeCli, "codex-cli": this.codexCli, "opencode-cli": this.opencodeCli, "agy-cli": this.agyCli, "acp-cli": this.acpCli };
   }
 
-  private static readonly cliBackends: Record<CliBackendId, CliBackend> = { "claude-cli": claudeBackend, "codex-cli": codexBackend, "opencode-cli": opencodeBackend, "agy-cli": agyBackend };
+  private static readonly cliBackends: Record<CliBackendId, Pick<CliBackend, "supportsMcp">> = { "claude-cli": claudeBackend, "codex-cli": codexBackend, "opencode-cli": opencodeBackend, "agy-cli": agyBackend, "acp-cli": acpBackend };
 
-  /** The chat-model id configured for a CLI backend (claude uses the shared model picker; codex/opencode/agy have their own fields, "" meaning let the CLI default). */
+  /** The chat model configured for the selected CLI backend. */
   private cliModel(id: CliBackendId): string {
-    if (id === "claude-cli") return resolveModelId(this.settings.model, this.settings.customModel);
+    if (id === "claude-cli") return this.settings.claudeCodeModel.trim();
     if (id === "codex-cli") return this.settings.codexModel;
     if (id === "agy-cli") return this.settings.agyModel;
+    if (id === "acp-cli") return this.settings.acpModel;
     return this.settings.opencodeModel;
   }
 
@@ -189,8 +204,13 @@ export class ProviderRouter {
     if (id === "device") return this.device;
     if (id === "ollama") return this.ollama;
     if (id === "openai-compat") return this.openaiCompat;
-    if (id === "claude-cli" || id === "codex-cli" || id === "opencode-cli" || id === "agy-cli") return this.cliProviders[id];
+    if (id === "claude-cli" || id === "codex-cli" || id === "opencode-cli" || id === "agy-cli" || id === "acp-cli") return this.cliProviders[id];
     return this.anthropic;
+  }
+
+  /** The utility model on the Claude backend; empty means the chat model. */
+  private claudeUtilityModel(): string {
+    return this.settings.utilityModel.trim() || resolveModelId(this.settings.model, this.settings.customModel);
   }
 
   /** The utility model on the Ollama backend (falls back to the chat model). */
@@ -207,13 +227,14 @@ export class ProviderRouter {
       if (this.settings.utilityBackend === "custom") {
         return { provider: this.openaiCompat, model: this.settings.openaiCompatModel };
       }
+      return { provider: this.anthropic, model: this.claudeUtilityModel() };
     }
     // Chat honors the chosen backend: "local" forces Ollama, "custom" the
     // OpenAI-compatible endpoint; "claude"/"auto" start on Claude (auto
     // degrades to local on failure — handled in ChatView).
     if (role === "chat") {
       if (this.chatBackend === "device") return { provider: this.device, model: this.settings.deviceChatModel };
-      if (this.chatBackend === "claude-cli" || this.chatBackend === "codex-cli" || this.chatBackend === "opencode-cli" || this.chatBackend === "agy-cli") {
+      if (this.chatBackend === "claude-cli" || this.chatBackend === "codex-cli" || this.chatBackend === "opencode-cli" || this.chatBackend === "agy-cli" || this.chatBackend === "acp-cli") {
         const id = this.chatBackend;
         const provider = this.cliProviders[id];
         if (provider.available()) return { provider, model: this.cliModel(id) };
@@ -264,7 +285,7 @@ export class ProviderRouter {
     const selection = this.researchSelection();
     if (!selection) return { model: "off", providerLabel: "Off", modelId: "", available: true };
     const { provider, model } = selection;
-    return { model: this.settings.researchModel, providerLabel: this.providerLabel(provider), modelId: model, available: provider.hasCredentials() };
+    return { model: this.settings.researchModel, providerLabel: this.providerLabel(provider), modelId: model, available: provider.hasCredentials(), ...(modelMissing(provider.id, model) ? { needsModel: true } : {}) };
   }
 
   /** Resolve the configured utility backend against mobile endpoint reachability and session consent. */
@@ -292,7 +313,7 @@ export class ProviderRouter {
       return {
         ...resolution,
         provider: this.anthropic,
-        model: resolveModelId(this.settings.model, this.settings.customModel),
+        model: this.claudeUtilityModel(),
         endpoint: sanitizeEndpointForDisplay(claudeEndpoint),
       };
     }
@@ -338,6 +359,12 @@ export class ProviderRouter {
     };
   }
 
+  /** The provider that can read batches submitted to a scope, whichever backend answers utility work now. */
+  batchProvider(scope: string): Provider | null {
+    const providers: Provider[] = [this.anthropic, this.ollama, this.openaiCompat];
+    return providers.find((provider) => provider.batches?.scope === scope) ?? null;
+  }
+
   /** Resolve utility network access through the plugin-owned runtime/privacy gate. */
   async utilitySelection(): Promise<ProviderSelection> {
     if (!this.utilitySelectionResolver) {
@@ -374,7 +401,7 @@ export class ProviderRouter {
   async chatToolCapable(): Promise<boolean> {
     const { provider, model } = this.chatProvider();
     if (provider.id === "anthropic") return true;
-    if (provider.id === "claude-cli" || provider.id === "codex-cli" || provider.id === "opencode-cli" || provider.id === "agy-cli") {
+    if (provider.id === "claude-cli" || provider.id === "codex-cli" || provider.id === "opencode-cli" || provider.id === "agy-cli" || provider.id === "acp-cli") {
       return ProviderRouter.cliBackends[provider.id].supportsMcp;
     }
     if (provider.supportsTools !== true || !provider.capabilities) return provider.supportsTools === true;
@@ -389,7 +416,7 @@ export class ProviderRouter {
   chatCapabilities(): ChatCapabilities {
     const { provider } = this.chatProvider();
     if (provider.id === "anthropic") return { agentActions: true, claudeControls: true, metered: !this.anthropic.isOAuth(), local: false, cli: false };
-    if (provider.id === "claude-cli" || provider.id === "codex-cli" || provider.id === "opencode-cli" || provider.id === "agy-cli") {
+    if (provider.id === "claude-cli" || provider.id === "codex-cli" || provider.id === "opencode-cli" || provider.id === "agy-cli" || provider.id === "acp-cli") {
       const signedIn = provider.hasCredentials();
       return { agentActions: ProviderRouter.cliBackends[provider.id].supportsMcp, claudeControls: false, metered: false, local: false, cli: signedIn, ...(signedIn ? { cliBackend: provider.id } : {}) };
     }
@@ -430,17 +457,7 @@ export class ProviderRouter {
     req: BufferedCompletionInput,
   ): Promise<{ text: string; provider: Provider }> {
     const { provider, model } = selection;
-    const request: CompletionRequest = {
-      system: req.system,
-      model,
-      maxTokens: req.maxTokens ?? 1024,
-      temperature: req.temperature ?? 0,
-      messages: [{ role: "user", content: req.user }],
-      ...(req.responseFormat ? { responseFormat: req.responseFormat } : {}),
-      ...(req.responseSchema ? { responseSchema: req.responseSchema } : {}),
-      ...(req.thinking ? { thinking: req.thinking } : {}),
-      ...(req.signal ? { signal: req.signal } : {}),
-    };
+    const request = completionRequest(model, req);
     try {
       const text = req.signal ? await streamUntilAbort(provider, request, req.signal) : await provider.complete(request);
       return { text, provider };
@@ -474,14 +491,18 @@ export class ProviderRouter {
     const now = Date.now();
     if (this._localProbe && now - this._localProbe.at < 15000) return this._localProbe.fallback;
     let fallback: { provider: Provider; model: string } | null = null;
-    if (this.ollama.hasCredentials() && (await this.ollama.listModels()).length > 0) {
-      fallback = { provider: this.ollama, model: this.settings.ollamaModel };
+    const model = this.settings.ollamaModel.trim();
+    const endpointModel = this.settings.openaiCompatModel.trim();
+    if (this.ollama.hasCredentials() && model &&
+        (await this.ollama.listModels().catch((): string[] => [])).some(id => ollamaKey(id) === ollamaKey(model)) &&
+        supportsOllamaChat(await this.ollama.capabilities(model))) {
+      fallback = { provider: this.ollama, model };
     } else if (
       this.openaiCompat.hasCredentials() &&
-      this.settings.openaiCompatModel.trim() &&
-      (await this.openaiCompat.listModels()).length > 0
+      endpointModel &&
+      (await this.openaiCompat.listModels().catch((): string[] => [])).includes(endpointModel)
     ) {
-      fallback = { provider: this.openaiCompat, model: this.settings.openaiCompatModel };
+      fallback = { provider: this.openaiCompat, model: endpointModel };
     }
     this._localProbe = { fallback, at: now };
     return fallback;

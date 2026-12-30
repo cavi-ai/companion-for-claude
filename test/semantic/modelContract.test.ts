@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_EMBEDDING_MODELS, BUILTIN_EMBEDDING_MODEL, builtinIndexKey } from "../../src/semantic/transformers/model";
 import { embedderId } from "../../src/semantic/embedder";
-import { SemanticStore } from "../../src/semantic/store";
+import { INDEX_VERSION, SemanticStore, encodeVector } from "../../src/semantic/store";
 
 describe("built-in model download contracts", () => {
   it("pins the publisher revision and exact q8 assets", () => {
@@ -19,8 +19,9 @@ describe("built-in model download contracts", () => {
     const key = embedderId("builtin", "ignored");
     expect(key).toContain("d8c86521100d3556476a063fc2342036d45c106f");
     expect(key).toContain("q8");
-    const legacy = { version: 1, model: "builtin:snowflake-arctic-embed-xs", dim: 2, notes: { "A.md": { hash: "a", mtime: 1, chunks: [{ ord: 0, text: "Alpha", vector: [1, 0] }] } } };
-    expect(SemanticStore.load(legacy, key).stats()).toEqual({ notes: 0, chunks: 0 });
+    const unpinned = { version: INDEX_VERSION, model: "builtin:snowflake-arctic-embed-xs", dim: 2, notes: { "A.md": { hash: "a", mtime: 1, chunks: [{ ord: 0, text: "Alpha", vector: encodeVector([1, 0]) }] } } };
+    expect(SemanticStore.load(unpinned, unpinned.model).stats()).toEqual({ notes: 1, chunks: 1 });
+    expect(SemanticStore.load(unpinned, key).stats()).toEqual({ notes: 0, chunks: 0 });
   });
 
   it("invalidates the index when any encoding parameter changes", () => {

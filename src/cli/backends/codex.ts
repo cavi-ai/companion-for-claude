@@ -2,6 +2,7 @@
 
 import { CLI_MCP_SERVER, parseMcpConfig } from "../argv";
 import type { CliEvent } from "../streamJson";
+import { missingFlagProblem } from "./requiredFlags";
 import type { CliArgvInput, CliBackend, CliCompletionArgvInput } from "./types";
 
 export const CODEX_MCP_TOKEN_ENV = "CLAUDE_COMPANION_CODEX_MCP_TOKEN";
@@ -30,8 +31,9 @@ export function buildCodexArgv(input: CliArgvInput): string[] {
   return argv;
 }
 
+/** An ephemeral run leaves no session behind for session import to list. */
 export function buildCodexCompletionArgv(input: CliCompletionArgvInput): string[] {
-  return ["exec", "--json", "-C", input.cwd, "--sandbox", "read-only", "--ignore-user-config", ...(input.model ? ["-m", input.model] : []), "-"];
+  return ["exec", "--json", "-C", input.cwd, "--sandbox", "read-only", "--ignore-user-config", "--ephemeral", ...(input.model ? ["-m", input.model] : []), "-"];
 }
 
 /** The message, with the system prompt prepended when this is the first turn (codex has no system-prompt-file flag). */
@@ -109,7 +111,11 @@ export const codexBackend: CliBackend = {
   supportsPermissionPrompt: false,
   supportsMcp: true,
   signInHint: "run `codex login`",
-  async probe(run) {
+  requiredFlags: ["--json", "-C", "--sandbox", "--ignore-user-config", "--ephemeral", "-c", "-m"],
+  helpArgv: ["exec", "--help"],
+  async probe(run, version = "") {
+    const problem = await missingFlagProblem(codexBackend, run, version);
+    if (problem) return { loggedIn: false, method: "", problem };
     const { stdout, stderr, code } = await run(["login", "status"]);
     const text = `${stdout}\n${stderr ?? ""}`.trim();
     const loggedIn = code === 0 && /^logged in/im.test(text);

@@ -3,6 +3,7 @@
 
 import type { ChatMessage } from "../types";
 import { extractArtifact } from "../artifacts/parse";
+import { contextMessages } from "./store";
 import { sanitizeWithReport } from "../memory/sanitize";
 import { buildFrontmatter } from "../indexing/frontmatter";
 
@@ -52,8 +53,7 @@ function withoutArtifacts(content: string): { text: string; hadText: boolean } {
 
 export function distillInput(messages: ChatMessage[]): { text: string; redactions: number } {
   const turns: string[] = [];
-  for (const message of messages) {
-    if (message.contextExcluded) continue;
+  for (const message of contextMessages(messages)) {
     const { text, hadText } = withoutArtifacts(message.content);
     if (!hadText) continue;
     turns.push(`${message.role === "user" ? "User" : "Claude"}: ${text.trim()}`);

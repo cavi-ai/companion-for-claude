@@ -1,6 +1,6 @@
 import type { PluginSettings, ChatMessage } from "../types";
-import type { SessionMeta, SessionReader } from "./sessions";
-import { listSessionsForVault, excludeSessions } from "./sessions";
+import { errorMessage } from "../records";
+import { excludeSessions, type HostSession, type SessionReader } from "./sessions";
 import { ingestSession, ingestConversation, type PersistDeps } from "./ingest";
 import { splitRecorded, renderRecordedSection } from "./record";
 import { selectDigests, buildConsolidationPrompt, parseConsolidation, renderMemoryNote, MEMORY_NOTE_BASENAME, type DigestSource } from "./consolidate";
@@ -25,15 +25,13 @@ export interface MemoryControllerDeps {
   excludedSessionIds: () => string[];
   getActiveConversation: () => { id?: string; createdAt: number; updatedAt: number } | null;
 
-  nodeSessionReader: () => Promise<{
-    reader: SessionReader;
-    defaultProjectsRoot: () => string;
-  }>;
+  /** The hosts selected in settings; a host's sessions are reached only through `open`. */
+  sessionHosts: () => Array<{ label: string; open: (vaultPath: string) => Promise<SessionReader> }>;
 
   notice: (msg: string, timeout?: number) => void;
   refreshMemoryView: () => Promise<void>;
   openFile: (path: string) => Promise<void>;
-  openSessionPicker: (sessions: SessionMeta[], onPick: (s: SessionMeta) => void) => void;
+  openSessionPicker: (sessions: HostSession[], onPick: (s: HostSession) => void) => void;
 
   normalizePath: (path: string) => string;
 }
@@ -41,14 +39,28 @@ export interface MemoryControllerDeps {
 export class MemoryController {
   constructor(private readonly deps: MemoryControllerDeps) {}
 
-  async listVaultSessions(): Promise<SessionMeta[]> {
+  /** This vault's sessions from every selected host, newest first. A host that cannot be read is named and skipped. */
+  async listVaultSessions(): Promise<HostSession[]> {
     const base = this.deps.vaultBasePath();
     if (!base || this.deps.isMobile) return [];
-    const { reader, defaultProjectsRoot } = await this.deps.nodeSessionReader();
-    return excludeSessions(
-      await listSessionsForVault(reader, base, defaultProjectsRoot()),
-      this.deps.excludedSessionIds(),
-    );
+    const found = await Promise.all(this.deps.sessionHosts().map(async ({ label, open }): Promise<HostSession[]> => {
+      try {
+        const reader = await open(base);
+        const sessions = await reader.list(base, (warning) => this.deps.notice(warning, 8000));
+        return sessions.map((session) => ({ ...session, host: label, digest: () => reader.read(session) }));
+      } catch (e) {
+        console.error(`[Claude Companion] reading ${label} sessions failed`, e);
+        this.deps.notice(`Could not read ${label} sessions: ${errorMessage(e)}`);
+        return [];
+      }
+    }));
+    return excludeSessions(found.flat().sort((a, b) => b.mtimeMs - a.mtimeMs), this.deps.excludedSessionIds());
+  }
+
+  private noSessionsMessage(): string {
+    const labels = this.deps.sessionHosts().map((host) => host.label);
+    if (labels.length === 0) return "No agent is selected for session import. Choose one under Session memory in Companion settings.";
+    return `No ${labels.join(" or ")} sessions found for this vault. Run the agent from this vault's folder, then capture.`;
   }
 
   async openSessionPicker(): Promise<void> {
@@ -58,10 +70,7 @@ export class MemoryController {
     }
     const sessions = await this.listVaultSessions();
     if (sessions.length === 0) {
-      this.deps.notice(
-        "No Claude Code sessions found for this vault. Run the `claude` CLI from this vault's folder, then capture.",
-        8000,
-      );
+      this.deps.notice(this.noSessionsMessage(), 8000);
       return;
     }
     this.deps.openSessionPicker(sessions, (session) => {
@@ -69,9 +78,9 @@ export class MemoryController {
     });
   }
 
-  async captureSession(session: SessionMeta): Promise<void> {
+  async captureSession(session: HostSession): Promise<void> {
     try {
-      const res = await ingestSession(this.ingestDeps(), { id: session.id, path: session.path });
+      const res = await ingestSession(this.ingestDeps(), session);
       this.deps.notice(`Captured session · ${res.redactions} secret${res.redactions === 1 ? "" : "s"} redacted`);
       await this.deps.refreshMemoryView();
       await this.deps.openFile(res.file.path);
@@ -137,7 +146,7 @@ export class MemoryController {
   async captureLatestSession(): Promise<void> {
     const sessions = await this.listVaultSessions();
     if (sessions.length === 0) {
-      this.deps.notice("No Claude Code session found for this vault to ingest.");
+      this.deps.notice(this.noSessionsMessage());
       return;
     }
     const latest = sessions[0];
@@ -171,20 +180,15 @@ export class MemoryController {
     const sessions = await this.listVaultSessions();
     const match = sessions.find((s) => (s.sessionId ?? s.id) === sessionId);
     if (!match) {
-      this.deps.notice("Original session transcript not found on disk.");
+      this.deps.notice("Original session not found. Its agent must be selected under Session memory in Companion settings.");
       return;
     }
     await this.captureSession(match);
   }
 
-  private ingestDeps() {
-    const loader = this.deps.nodeSessionReader;
+  private ingestDeps(): PersistDeps {
     return {
       app: this.deps.ingestApp,
-      read: async (path: string) => {
-        const { reader } = await loader();
-        return reader.read(path);
-      },
       folder: this.deps.settings().memoryFolder,
       baseTags: this.deps.settings().memoryBaseTags,
     };

@@ -421,7 +421,7 @@ export async function resetVaultState(
   // make it exactly match this scenario before the plugin's hydrate() runs.
   await syncSecretStore(page, data.settings ?? {});
   // Keep the dummy credential until the plugin verifies the storage write;
-  // its normal migration preserves the seed when the device backend refuses it.
+  // the seed stays in data.json when the device backend refuses it.
   await writeFile(argvLog, "");
 
   // Restore the hermetic env (a liveClaude test may have widened PATH) before the next scenario.

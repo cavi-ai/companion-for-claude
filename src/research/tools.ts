@@ -11,14 +11,6 @@ import type { AdapterWork } from "../discovery/types";
 /** Resolve a Zotero item key into bibliographic metadata (undefined when unconfigured or missing). */
 export type ZoteroResolve = (itemKey: string) => Promise<AdapterWork | undefined>;
 
-/** Legacy call names accepted by MCP dispatch, each running its canonical tool, but omitted from discovery. */
-export const RESEARCH_TOOL_ALIASES: Readonly<Record<string, string>> = {
-  research_evidence_create: "research_evidence_capture",
-  research_outline_create: "research_outline_generate",
-};
-
-export const HIDDEN_RESEARCH_TOOL_ALIASES: ReadonlySet<string> = new Set(Object.keys(RESEARCH_TOOL_ALIASES));
-
 type Repository = Pick<ResearchRepository, "loadProject" | "createProject" | "importSource" | "createEvidence" | "reviewEvidence" | "updateEvidenceLocator" | "reviewClaim" | "createClaim" | "linkClaimEvidence" | "createOutline" | "loadDraftSections">;
 type Args = Record<string, unknown>;
 
@@ -65,23 +57,23 @@ export class ResearchTools {
     private readonly captureWeb?: WebCapture,
     private readonly resolveZotero?: ZoteroResolve,
     /** Runs the source-enrichment pipeline on a freshly imported source note. */
-    private readonly enrichSource?: (path: string) => Promise<void>,
+    private readonly enrichSource?: (path: string) => Promise<boolean | void>,
   ) {}
 
   /** Every research tool, in discovery order. */
   records(): ToolRecord[] {
-    const project = { project: text("Vault path to the research Project.md note.") };
+    const project = { project: text("Bare vault path ending in /Project.md.") };
     return [
-      { writes: true, run: (args) => this.projectCreate(args), def: { name: "research_project_create", description: "Create a canonical vault-native research project after user confirmation.", inputSchema: object({ title: text("Project title."), question: text("Research question."), folder: text("Vault-relative project folder."), audience: text("Optional audience.") }, ["title", "question", "folder"]) } },
-      { writes: true, run: (args) => this.sourceImport(args), def: { name: "research_source_import", description: "Import a canonical text capture or metadata-only source into a research project. Web sources with a url and no captured_text are fetched and reduced to clean readable markdown automatically. Zotero sources with a zotero_key resolve the title and bibliographic metadata from the configured Zotero library when missing. Newly imported sources are enriched with a summary, key claims, and topic tags. Binary sources require an existing vault asset and an adapter-supported path.", inputSchema: object({ ...project, title: text("Source title (optional for zotero sources whose key resolves)."), source_kind: text("pdf, web, doi, arxiv, zotero, or vault."), canonical_id: text("Optional stable identifier."), url: text("Optional source URL."), asset: text("Optional existing vault asset path."), captured_text: text("Optional canonical captured text (omit for web sources to auto-capture the page)."), doi: text("Optional DOI."), arxiv_id: text("Optional arXiv id."), zotero_key: text("Optional Zotero item key."), authors: { type: "array", items: { type: "string" } }, published: text("Optional publication date."), publication: text("Optional publication title."), abstract: text("Optional abstract.") }, ["project", "source_kind"], SOURCE_IMPORT_TITLE_RULE) } },
-      { writes: false, run: (args) => this.projectRead(args), def: { name: "research_project_read", description: "Read a compact research project snapshot with sources, evidence, claims, issues, and health.", inputSchema: object(project, ["project"]), outputSchema: PROJECT_READ_OUTPUT } },
+      { writes: true, run: (args) => this.projectCreate(args), def: { name: "research_project_create", description: "Create folder/Project.md after confirmation. Use the returned path. Add subquestions via typed note_create.", inputSchema: object({ title: text("Project title."), question: text("Main research question."), folder: text("Vault-relative project folder."), audience: text("Optional audience.") }, ["title", "question", "folder"]) } },
+      { writes: true, run: (args) => this.sourceImport(args), def: { name: "research_source_import", description: "Import a source or return a duplicate path. For vault clips pass asset and exact captured_text. Web capture and enrichment can fail. Check the saved text before citing a source.", inputSchema: object({ ...project, title: text("Original title including punctuation. Optional for a resolved Zotero key."), source_kind: text("pdf, web, doi, arxiv, zotero, or vault."), canonical_id: text("Optional stable identifier."), url: text("Optional source URL."), asset: text("Optional existing vault asset path."), captured_text: text("Optional canonical captured text (omit for web sources to auto-capture the page)."), doi: text("Optional DOI."), arxiv_id: text("Optional arXiv id."), zotero_key: text("Optional Zotero item key."), authors: { type: "array", items: { type: "string" } }, published: text("Optional publication date."), publication: text("Optional publication title."), abstract: text("Optional abstract.") }, ["project", "source_kind"], SOURCE_IMPORT_TITLE_RULE) } },
+      { writes: false, run: (args) => this.projectRead(args), def: { name: "research_project_read", description: "Check counts.questions, counts.issues and health. Paths are samples.", inputSchema: object(project, ["project"]), outputSchema: PROJECT_READ_OUTPUT } },
       { writes: true, run: (args) => this.evidenceCapture(args), def: { name: "research_evidence_capture", description: "Create a provenance-linked evidence card inside a research project.", inputSchema: object({ ...project, source: text("Source record path in this project."), title: text("Evidence title."), excerpt: text("Exact source excerpt."), locator_kind: text("page, section, paragraph, timestamp, or quote."), locator_value: text("Exact locator text."), interpretation: text("Optional interpretation."), review_state: text("proposed, reviewed, or rejected.") }, ["project", "source", "title", "excerpt"]) } },
-      { writes: true, run: (args) => this.evidenceReview(args), def: { name: "research_evidence_review", description: "Mark an evidence card reviewed or rejected. Reviewing re-checks the passage against the current source, which clears a stale warning. Optionally set the locator first.", inputSchema: object({ evidence: text("Evidence record path."), review_state: text("reviewed or rejected."), locator_kind: text("Optional: page, section, paragraph, timestamp, or quote."), locator_value: text("Optional exact locator text; requires locator_kind.") }, ["evidence", "review_state"]) } },
+      { writes: true, run: (args) => this.evidenceReview(args), def: { name: "research_evidence_review", description: "Record a human review after checking the passage and locator. Approval refreshes the available fingerprint.", inputSchema: object({ evidence: text("Evidence record path."), review_state: text("reviewed or rejected."), locator_kind: text("Optional: page, section, paragraph, timestamp, or quote."), locator_value: text("Optional exact locator text; requires locator_kind.") }, ["evidence", "review_state"]) } },
       { writes: true, run: (args) => this.evidenceLocate(args), def: { name: "research_evidence_locate", description: "Record where in the source an evidence card's passage comes from, which clears a missing-locator finding.", inputSchema: object({ evidence: text("Evidence record path."), locator_kind: text("page, section, paragraph, timestamp, or quote."), locator_value: text("Exact locator text, e.g. a page number.") }, ["evidence", "locator_kind", "locator_value"]) } },
       { writes: true, run: (args) => this.claimReview(args), def: { name: "research_claim_review", description: "Mark a claim reviewed or rejected; optionally record a limitation that answers challenging evidence.", inputSchema: object({ claim: text("Claim record path."), review_state: text("proposed, reviewed, or rejected."), limitation: text("Optional limitation to record on the claim.") }, ["claim", "review_state"]) } },
       { writes: true, run: (args) => this.claimCreate(args), def: { name: "research_claim_create", description: "Create a claim with separate supporting, challenging, and contextual evidence relations.", inputSchema: object({ ...project, title: text("Claim title."), proposition: text("Claim proposition."), confidence: text("low, moderate, or high."), review_state: text("proposed, reviewed, or rejected."), supports: { type: "array", items: { type: "string" } }, challenges: { type: "array", items: { type: "string" } }, contextualizes: { type: "array", items: { type: "string" } }, limitations: { type: "array", items: { type: "string" } } }, ["project", "title", "proposition"]) } },
       { writes: true, run: (args) => this.claimLink(args), def: { name: "research_claim_link", description: "Link evidence to a claim as supporting, challenging, or contextualizing.", inputSchema: object({ ...project, claim: text("Claim path."), evidence: text("Evidence path."), relation: text("supports, challenges, or contextualizes.") }, ["project", "claim", "evidence", "relation"]) } },
-      { writes: false, run: (args) => this.audit(args), def: { name: "research_audit", description: "Audit a research project and return actionable JSON findings.", inputSchema: object(project, ["project"]), outputSchema: AUDIT_OUTPUT } },
+      { writes: false, run: (args) => this.audit(args), def: { name: "research_audit", description: "Audit project records and evidence provenance.", inputSchema: object(project, ["project"]), outputSchema: AUDIT_OUTPUT } },
       { writes: true, run: (args) => this.outlineGenerate(args), def: { name: "research_outline_generate", description: "Create an evidence-backed outline preserving supporting, challenging, and contextual evidence provenance.", inputSchema: object({ ...project, claims: { type: "array", items: { type: "string" } } }, ["project", "claims"]) } },
     ];
   }
@@ -90,10 +82,9 @@ export class ResearchTools {
     return this.records().map(advertise);
   }
 
-  /** The record a call name runs, resolving legacy aliases; undefined for an unknown name. */
+  /** The record a call name runs; undefined for an unknown name. */
   record(name: string): ToolRecord | undefined {
-    const canonical = RESEARCH_TOOL_ALIASES[name] ?? name;
-    return this.records().find((record) => record.def.name === canonical);
+    return this.records().find((record) => record.def.name === name);
   }
 
   async call(name: string, args: Args): Promise<string> {
@@ -109,6 +100,7 @@ export class ResearchTools {
   }
 
   private async sourceImport(args: Args): Promise<string> {
+    const project = projectArg(args.project);
     const sourceKind = requiredString(args.source_kind);
     if (!["pdf", "web", "doi", "arxiv", "zotero", "vault"].includes(sourceKind)) throw new Error(`Unsupported source kind: ${sourceKind}`);
     let capturedContent = optionalString(args.captured_text);
@@ -150,7 +142,7 @@ export class ResearchTools {
       autoCapture = false;
       try {
         const captured = await this.captureWeb(url);
-        if (captured) {
+        if (captured?.markdown.trim()) {
           capturedContent = captured.markdown;
           autoCapture = true;
           if (!authors.length && captured.author) authors = [captured.author];
@@ -160,7 +152,7 @@ export class ResearchTools {
         // Metadata-only import still succeeds; the caller sees captured: false.
       }
     }
-    const result = await this.repository.importSource(requiredString(args.project), {
+    const result = await this.repository.importSource(project, {
       title, sourceKind: sourceKind as "pdf" | "web" | "doi" | "arxiv" | "zotero" | "vault",
       ...optionalField("canonicalId", args.canonical_id), ...(url ? { url } : {}), ...optionalField("asset", args.asset),
       ...(capturedContent ? { capturedContent } : {}), ...optionalField("doi", doi), ...optionalField("arxivId", args.arxiv_id),
@@ -168,14 +160,11 @@ export class ResearchTools {
       ...(published ? { published } : {}), ...(publication ? { publication } : {}), ...(abstract ? { abstract } : {}),
     });
     const extras: Record<string, unknown> = {};
-    if (autoCapture !== undefined) extras.captured = autoCapture;
+    if (autoCapture !== undefined) extras.captured = result.kind === "created" ? autoCapture : result.captured === true;
     if (zoteroResolved !== undefined) extras.zotero_resolved = zoteroResolved;
-    // Freshly created sources get the same summary/key-claims/topics pass a
-    // clipped source gets; a duplicate already carries (or skips) its own.
-    if (result.kind === "created" && this.enrichSource) {
+    if ((result.kind === "created" || result.captured) && this.enrichSource) {
       try {
-        await this.enrichSource(result.path);
-        extras.enriched = true;
+        extras.enriched = (await this.enrichSource(result.path)) !== false;
       } catch {
         extras.enriched = false;
       }
@@ -184,12 +173,12 @@ export class ResearchTools {
   }
 
   private async projectRead(args: Args): Promise<ToolOutput> {
-    const project = requiredString(args.project);
+    const project = projectArg(args.project);
     const snapshot = await this.repository.loadProject(project);
     const document = await documentSections(snapshot, (path) => this.repository.loadDraftSections(path));
     const stage = deriveResearchStage(snapshot, document?.sections.map(({ state }) => state));
     const structured = {
-      project: { path: compactString(snapshot.project.path), title: compactString(snapshot.project.title), question: compactString(snapshot.project.question, 500), stage, status: snapshot.project.status },
+      project: { path: snapshot.project.path, title: compactString(snapshot.project.title), question: compactString(snapshot.project.question, 500), stage, status: snapshot.project.status },
       health: snapshot.health,
       counts: { sources: snapshot.sources.length, evidence: snapshot.evidence.length, claims: snapshot.claims.length, questions: snapshot.questions.length, documents: snapshot.documents.length, issues: snapshot.issues.length },
       paths: {
@@ -201,12 +190,12 @@ export class ResearchTools {
   }
 
   private async audit(args: Args): Promise<ToolOutput> {
-    const findings = auditProject(await this.repository.loadProject(requiredString(args.project), { refreshBinaryFingerprints: true })).map((finding) => ({ rule: finding.code, ...finding }));
+    const findings = auditProject(await this.repository.loadProject(projectArg(args.project), { refreshBinaryFingerprints: true })).map((finding) => ({ rule: finding.code, ...finding }));
     return { text: JSON.stringify(findings), structured: { findings } };
   }
 
   private async evidenceCapture(args: Args): Promise<string> {
-    const project = requiredString(args.project);
+    const project = projectArg(args.project);
     if (typeof args.excerpt !== "string" || !args.excerpt.trim()) throw new Error("Evidence excerpt must not be empty");
     const excerpt = args.excerpt;
     const reviewState = args.review_state === undefined ? "proposed" : requiredString(args.review_state);
@@ -245,7 +234,7 @@ export class ResearchTools {
   }
 
   private async claimCreate(args: Args): Promise<string> {
-    const project = requiredString(args.project);
+    const project = projectArg(args.project);
     const reviewState = args.review_state === undefined ? "proposed" : requiredString(args.review_state);
     if (!isReviewState(reviewState)) throw new Error(`Unsupported review state: ${reviewState}`);
     const confidence = optionalString(args.confidence) ?? "moderate";
@@ -255,7 +244,7 @@ export class ResearchTools {
   }
 
   private async claimLink(args: Args): Promise<string> {
-    const project = requiredString(args.project);
+    const project = projectArg(args.project);
     const relation = requiredString(args.relation) as EvidenceRelation;
     if (!["supports", "challenges", "contextualizes"].includes(relation)) throw new Error(`Unsupported evidence relation: ${relation}`);
     await this.repository.linkClaimEvidence(project, requiredString(args.claim), requiredString(args.evidence), relation);
@@ -263,10 +252,14 @@ export class ResearchTools {
   }
 
   private async outlineGenerate(args: Args): Promise<string> {
-    return JSON.stringify(await this.repository.createOutline(requiredString(args.project), stringArray(args.claims, "claims", true)));
+    return JSON.stringify(await this.repository.createOutline(projectArg(args.project), stringArray(args.claims, "claims", true)));
   }
 }
 
+function projectArg(value: unknown): string {
+  if (typeof value !== "string" || !value.endsWith("/Project.md")) throw new Error("project requires one vault path ending in /Project.md without brackets.");
+  return value;
+}
 function locatorKindArg(value: string | undefined): SourceLocatorKind {
   if (!value || !["page", "section", "paragraph", "timestamp", "quote"].includes(value)) throw new Error(`Unsupported locator kind: ${value ?? "(missing)"}`);
   return value as SourceLocatorKind;
@@ -280,7 +273,14 @@ function stringArray(value: unknown, name: string, required = false): string[] {
   return value.map((item) => String(item));
 }
 function pathSummary(records: readonly { path: string }[]): { items: string[]; omitted: number } {
-  const items = records.slice(0, 8).map(({ path }) => compactString(path));
+  // A shortened path cannot be passed to another tool. Drop whole entries at the budget.
+  const items: string[] = [];
+  let remaining = 960;
+  for (const { path } of records.slice(0, 8)) {
+    remaining -= JSON.stringify(path).length;
+    if (remaining < 0) break;
+    items.push(path);
+  }
   return { items, omitted: records.length - items.length };
 }
 function compactString(value: string, max = 120): string { return value.length <= max ? value : `${value.slice(0, max - 1)}…`; }

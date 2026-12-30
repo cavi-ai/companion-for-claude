@@ -28,7 +28,7 @@ export interface BuildControllerDeps {
   vault: {
     exists: (path: string) => boolean;
     cachedRead: (path: string) => Promise<string>;
-    processFile: (path: string, fn: (data: string) => string) => Promise<void>;
+    modifyFile: (path: string, content: string) => Promise<void>;
   };
   createFile: (path: string, content: string) => Promise<void>;
   ensureFolder: (folder: string) => Promise<void>;
@@ -342,7 +342,6 @@ export class BuildController {
     await this.deps.persist();
     const previous = this.buildTrackerWriteChains.get(run.id) ?? Promise.resolve();
     const write = previous.catch(() => {}).then(async () => {
-      const paths = this.buildRuns[run.id]!;
       const trackerFm = buildFrontmatter({
         title: `${run.title} — tracker`,
         created: localCalendarDate(new Date(run.createdAt)),
@@ -350,12 +349,7 @@ export class BuildController {
         type: "build-tracker",
         tags: normalizeTags(["claude", "build", "tracker"]),
       });
-      let trackerError: string | undefined;
-      try {
-        await this.deps.vault.processFile(paths.trackerPath, () => `${trackerFm}\n\n${trackerNoteBody(run)}`);
-      } catch (cause) {
-        trackerError = `Couldn't update build tracker "${paths.trackerPath}": ${cause instanceof Error ? cause.message : String(cause)}. Restore the note or fix access, then retry the tracker update.`;
-      }
+      const trackerError = await this.writeTracker(run.id, `${trackerFm}\n\n${trackerNoteBody(run)}`);
       const latest = this.buildRuns[run.id]!;
       if (latest.trackerError !== trackerError) {
         if (trackerError) latest.trackerError = trackerError;
@@ -367,5 +361,19 @@ export class BuildController {
     this.buildTrackerWriteChains.set(run.id, write);
     await write;
     if (this.buildTrackerWriteChains.get(run.id) === write) this.buildTrackerWriteChains.delete(run.id);
+  }
+
+  private async writeTracker(runId: string, content: string): Promise<string | undefined> {
+    for (;;) {
+      const path = this.buildRuns[runId]!.trackerPath;
+      try {
+        await this.deps.vault.modifyFile(path, content);
+        return undefined;
+      } catch (cause) {
+        if (path !== this.buildRuns[runId]!.trackerPath) continue;
+        const message = cause instanceof Error ? cause.message : String(cause);
+        return `Couldn't update build tracker "${path}": ${message}. Restore the note or fix access, then retry the tracker update.`;
+      }
+    }
   }
 }

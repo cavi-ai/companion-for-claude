@@ -6,7 +6,7 @@ describe("resolveCitationPath", () => {
   it("refuses a shared short name instead of picking one project", () => {
     expect(resolveCitationPath("Overview", paths)).toEqual({ path: null, ambiguous: true });
   });
-  it("resolves qualified and root paths exactly and retains unique legacy names", () => {
+  it("resolves qualified and root paths exactly and retains unique short names", () => {
     expect(resolveCitationPath("Projects/B/Overview.md", paths).path).toBe("Projects/B/Overview.md");
     expect(resolveCitationPath("Projects/B/Overview", paths).path).toBe("Projects/B/Overview.md");
     expect(resolveCitationPath("Overview.md", paths).path).toBe("Overview.md");

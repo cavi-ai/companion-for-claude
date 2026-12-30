@@ -16,7 +16,7 @@ into a draft or interactive artifact, and review edits before they change your n
 · [Read the guides](#guides)
 
 Install the plugin from the store link above. To build or contribute, start
-with [CONTRIBUTING.md](https://github.com/cavi-ai/claude-obsidian/blob/ab8f321c4ce0f57d4bebb8ce876c28a1031316b4/CONTRIBUTING.md) and the [plugin source](https://github.com/cavi-ai/claude-obsidian/blob/ab8f321c4ce0f57d4bebb8ce876c28a1031316b4/obsidian-plugin).
+with [CONTRIBUTING.md](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/CONTRIBUTING.md) and the [plugin source](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/obsidian-plugin).
 The public release repository is
 [companion-for-claude](https://github.com/cavi-ai/companion-for-claude).
 
@@ -24,8 +24,8 @@ The public release repository is
 
 1. In Obsidian, open **Settings → Community plugins → Browse**, search for
    **Companion for Claude**, then install and enable it.
-2. Open Companion and choose a signed-in Claude Code, Codex, or OpenCode CLI on
-   desktop, an Anthropic API key on any device, or a local model.
+2. Open Companion and choose a signed-in Claude Code, Codex, OpenCode, or Antigravity CLI on
+   desktop, another agent that speaks the Agent Client Protocol, an Anthropic API key on any device, or a local model.
 3. Open a project note, turn on the **Note** context chip and choose **Act**.
    Start with a question worth answering:
 
@@ -109,7 +109,9 @@ returns as stopped work with a **Retry** action.
 ## Choose your connection
 
 - **CLI sign-in** — desktop chat through an installed, signed-in Claude Code,
-  Codex, or OpenCode command. Each CLI keeps its own credentials.
+  Codex, OpenCode, or Antigravity command. Each CLI keeps its own credentials.
+- **ACP agent** — desktop chat through any agent that speaks the
+  [Agent Client Protocol](https://agentclientprotocol.com), started with a command you choose.
 - **Anthropic API** — direct streaming chat on desktop and mobile with your API
   key, long-term OAuth token, or environment credential.
 - **Local models** — Ollama or an OpenAI-compatible endpoint for chat and
@@ -144,9 +146,9 @@ returns as stopped work with a **Retry** action.
 
 This repository contains two related products with separate jobs:
 
-- [`obsidian-plugin/`](https://github.com/cavi-ai/claude-obsidian/blob/ab8f321c4ce0f57d4bebb8ce876c28a1031316b4/obsidian-plugin) is **Companion for Claude**, the
+- [`obsidian-plugin/`](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/obsidian-plugin) is **Companion for Claude**, the
   Obsidian community plugin described on this page.
-- [`claude-plugin/`](https://github.com/cavi-ai/obsidian-agent) is the pinned
+- [`agent-plugin/`](https://github.com/cavi-ai/obsidian-agent) is the pinned
   **obsidian-agent** project: portable workflows for Claude, Codex, Gemini,
   OpenCode, and AgentSkills hosts using the official Obsidian CLI. It does not
   require Companion or MCP.
@@ -185,14 +187,14 @@ for development and test commands.
 
 ## Open source
 
-[Contributing](https://github.com/cavi-ai/claude-obsidian/blob/ab8f321c4ce0f57d4bebb8ce876c28a1031316b4/CONTRIBUTING.md) · [Security](https://github.com/cavi-ai/claude-obsidian/blob/ab8f321c4ce0f57d4bebb8ce876c28a1031316b4/SECURITY.md) ·
-[Code of conduct](https://github.com/cavi-ai/claude-obsidian/blob/ab8f321c4ce0f57d4bebb8ce876c28a1031316b4/CODE_OF_CONDUCT.md) · [Attribution](https://github.com/cavi-ai/claude-obsidian/blob/ab8f321c4ce0f57d4bebb8ce876c28a1031316b4/NOTICE) · [MIT license](LICENSE)
+[Contributing](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/CONTRIBUTING.md) · [Security](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/SECURITY.md) ·
+[Code of conduct](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/CODE_OF_CONDUCT.md) · [Attribution](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/NOTICE) · [MIT license](LICENSE)
 
 The interface aesthetic is an original reformulation inspired by Thariq
 Shihipar's [“unreasonable effectiveness of HTML”](https://github.com/ThariqS/html-effectiveness)
 gallery. Steph Ango's [Obsidian Skills](https://github.com/kepano/obsidian-skills)
 serve as format references for Obsidian-native output. Both upstream projects
-are pinned, unmodified submodules with full attribution in [`NOTICE`](https://github.com/cavi-ai/claude-obsidian/blob/ab8f321c4ce0f57d4bebb8ce876c28a1031316b4/NOTICE).
+are pinned, unmodified submodules with full attribution in [`NOTICE`](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/NOTICE).
 
 ## What leaves your machine
 
@@ -204,6 +206,11 @@ take or a backend you choose.
 - **The installed `claude` command:** a desktop Claude Code turn sends the
   prompt and attached vault context to the CLI, which owns authentication and
   service traffic.
+- **Price catalog:** showing a session cost downloads the public price list at
+  `https://models.dev/api.json` once a day, or again after ten minutes when a
+  lookup brought no prices. The request carries no credential and no vault or
+  usage data. **Price catalog URL** in provider settings changes the address; an
+  empty value turns the lookup off.
 - **Your Ollama host or OpenAI-compatible endpoint:** selecting that backend
   sends the request to the server you run.
 - **Tag classifier model:** **Check with model** in Optimize brain sends tag
@@ -226,14 +233,17 @@ take or a backend you choose.
   terms or bibliographic identifiers to OpenAlex, Crossref, arXiv, or Zotero.
 - **Web pages and search services:** web capture, `web_fetch`, and `web_search`
   send only the URL or query you supplied.
+- **GitHub:** installing `obsidian-agent` for another agent in **Desktop
+  integrations** requests that project's newest release and its archive after
+  you click; nothing about your vault is sent.
 - **External MCP servers:** a tool call you confirm sends that tool's arguments
   to the server you configured.
 
 Semantic and keyword indexes stay on device. Credentials live in Obsidian's
 encrypted secret storage, never the vault-synced `data.json`. Desktop shell
 execution uses argument arrays rather than shell strings and covers only the
-Claude/Obsidian CLIs, browsers you select for artifacts, and stdio MCP servers
-you configure; it is disabled on mobile.
+agent CLIs you use, the Obsidian CLI, the `obsidian-agent` installer you confirm, browsers you
+select for artifacts, and stdio MCP servers you configure; it is disabled on mobile.
 
 For the complete endpoint, WebAssembly, site-specific capture, and cloud-session
 details, see [Authentication and cost](guides/auth.md),
@@ -268,5 +278,5 @@ To install a development build, copy `main.js`, `manifest.json`, and
 **Companion for Claude** in Community plugins. `pnpm run dev` watches and
 rebuilds `main.js` for active development.
 
-See [`CONTRIBUTING.md`](https://github.com/cavi-ai/claude-obsidian/blob/ab8f321c4ce0f57d4bebb8ce876c28a1031316b4/CONTRIBUTING.md) for the full gate and release
+See [`CONTRIBUTING.md`](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/CONTRIBUTING.md) for the full gate and release
 workflow.

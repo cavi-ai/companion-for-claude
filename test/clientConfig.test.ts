@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { generateToken, bridgeUrl, claudeCodeCommand, claudeDesktopConfig, codexConfig, maskToken, resolveMcpToken, mcpTokenEnvRef, MCP_TOKEN_ENV } from "../src/mcp/clientConfig";
+import { generateToken, bridgeUrl, claudeCodeCommand, claudeDesktopConfig, codexConfig, geminiConfig, maskToken, opencodeConfig, resolveMcpToken, mcpTokenEnvRef, MCP_TOKEN_ENV } from "../src/mcp/clientConfig";
 
 describe("maskToken", () => {
   it("keeps a short prefix/suffix and masks the middle", () => {
@@ -62,6 +62,36 @@ describe("claudeDesktopConfig", () => {
   });
   it("requires a bearer token", () => {
     expect(() => claudeDesktopConfig({ port: 22360, token: "" })).toThrow(/token/i);
+  });
+});
+
+describe("opencodeConfig", () => {
+  it("configures a remote server at the loopback URL with the bearer header", () => {
+    expect(JSON.parse(opencodeConfig({ port: 22361, token: "abc" }))).toEqual({
+      mcp: { servers: { "obsidian-vault": { type: "remote", url: "http://127.0.0.1:22361/mcp", oauth: false, headers: { Authorization: "Bearer abc" } } } },
+    });
+  });
+  it("references an environment token in OpenCode's own syntax", () => {
+    const config = opencodeConfig({ port: 22361, token: mcpTokenEnvRef() });
+    expect(config).toContain('"Authorization": "Bearer {env:OBSIDIAN_COMPANION_MCP_TOKEN}"');
+    expect(config).not.toContain("${");
+  });
+  it("requires a bearer token", () => {
+    expect(() => opencodeConfig({ port: 22361, token: " " })).toThrow(/token/i);
+  });
+});
+
+describe("geminiConfig", () => {
+  it("configures a streamable HTTP server at the loopback URL with the bearer header", () => {
+    expect(JSON.parse(geminiConfig({ port: 22361, token: "abc" }))).toEqual({
+      mcpServers: { "obsidian-vault": { httpUrl: "http://127.0.0.1:22361/mcp", headers: { Authorization: "Bearer abc" } } },
+    });
+  });
+  it("keeps an environment token as a reference Gemini CLI expands", () => {
+    expect(geminiConfig({ port: 22361, token: mcpTokenEnvRef() })).toContain('"Bearer ${OBSIDIAN_COMPANION_MCP_TOKEN}"');
+  });
+  it("requires a bearer token", () => {
+    expect(() => geminiConfig({ port: 22361, token: "" })).toThrow(/token/i);
   });
 });
 

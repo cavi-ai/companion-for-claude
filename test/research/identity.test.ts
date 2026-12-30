@@ -26,10 +26,10 @@ describe("scholarly source identity", () => {
   });
 
   it("chooses canonical identifiers in DOI, arXiv, Zotero, URL order", () => {
-    expect(canonicalSourceId({ canonicalId: "legacy", url: "https://Example.com/paper/", doi: "doi:10.1/X", arxivId: "2501.01234", zoteroKey: " Z9 " })).toBe("doi:10.1/x");
-    expect(canonicalSourceId({ canonicalId: "legacy", url: "https://Example.com/paper/", arxivId: "2501.01234v3", zoteroKey: " Z9 " })).toBe("arxiv:2501.01234");
-    expect(canonicalSourceId({ canonicalId: "legacy", url: "https://Example.com/paper/", zoteroKey: " Z9 " })).toBe("zotero:Z9");
-    expect(canonicalSourceId({ canonicalId: "legacy", url: "https://Example.com/paper/" })).toBe("url:https://example.com/paper");
+    expect(canonicalSourceId({ canonicalId: "supplied", url: "https://Example.com/paper/", doi: "doi:10.1/X", arxivId: "2501.01234", zoteroKey: " Z9 " })).toBe("doi:10.1/x");
+    expect(canonicalSourceId({ canonicalId: "supplied", url: "https://Example.com/paper/", arxivId: "2501.01234v3", zoteroKey: " Z9 " })).toBe("arxiv:2501.01234");
+    expect(canonicalSourceId({ canonicalId: "supplied", url: "https://Example.com/paper/", zoteroKey: " Z9 " })).toBe("zotero:Z9");
+    expect(canonicalSourceId({ canonicalId: "supplied", url: "https://Example.com/paper/" })).toBe("url:https://example.com/paper");
   });
 
   it("finds duplicates by the highest-precedence shared stable identifier", () => {

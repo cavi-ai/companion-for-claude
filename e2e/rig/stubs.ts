@@ -5,6 +5,7 @@
 import { createServer, type Server } from "node:http";
 import type { FailRule, GithubRequest, ReplyRule } from "./types.ts";
 import { deterministicVector } from "./seed.ts";
+import { REPORTED_MODELS } from "./models.ts";
 
 function toRegExp(match: string, flags?: string): RegExp {
   // A "/pattern/flags" literal is used as-is; anything else is a plain substring match.
@@ -74,7 +75,10 @@ export function startProviderStub(state: StubState): Promise<{ server: Server; p
     if (request.method === "GET" && request.url?.split("?")[0]?.endsWith("/v1/models")) {
       request.resume();
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ data: [], has_more: false }));
+      response.end(JSON.stringify({
+        data: REPORTED_MODELS.map(({ id, label, created }) => ({ type: "model", id, display_name: label, created_at: created, max_input_tokens: 1_000_000, max_tokens: 64_000 })),
+        has_more: false,
+      }));
       return;
     }
     state.requests += 1;

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { SemanticIndexer, type IndexerDeps } from "../src/semantic/indexer";
-import { SemanticStore } from "../src/semantic/store";
+import { INDEX_VERSION, SemanticStore, encodeVector } from "../src/semantic/store";
 import { SemanticController, type SemanticControllerDeps } from "../src/semantic/controller";
 import { DEFAULT_SETTINGS } from "../src/types";
 
@@ -66,8 +66,8 @@ describe("semantic resilience", () => {
     expect(result.failureCount).toBe(1);
   });
 
-  it.each([null, { ord: 0, text: "Alpha", vector: [NaN, 0] }, { ord: 0, text: "Alpha", vector: [1] }])("rejects corrupt persisted chunks %j", (chunk) => {
-    const store = SemanticStore.load({ version: 1, model: "test", dim: 2, notes: { "A.md": { hash: "a", mtime: 1, chunks: [chunk] } } }, "test");
+  it.each([null, { ord: 0, text: "Alpha", vector: encodeVector([NaN, 0]) }, { ord: 0, text: "Alpha", vector: encodeVector([1]) }])("rejects corrupt persisted chunks %j", (chunk) => {
+    const store = SemanticStore.load({ version: INDEX_VERSION, model: "test", dim: 2, notes: { "A.md": { hash: "a", mtime: 1, chunks: [chunk] } } }, "test");
     expect(store.stats().chunks).toBe(0);
     expect(store.search([1, 0], 3)).toEqual([]);
   });

@@ -51,10 +51,10 @@ it("applies the same budget clipping to prepared notes without reading them twic
   app.vault.seed("Data.base", "views: []\n".repeat(200));
   const paths: AttachedPath[] = [{ path: "Data.base", kind: "note" }];
   const settings = { ...DEFAULT_SETTINGS, contextCharBudget: 100 };
-  const legacy = await gatherContext(app, settings, OFF, "question", undefined, paths);
+  const direct = await gatherContext(app, settings, OFF, "question", undefined, paths);
   const read = vi.spyOn(app.vault, "cachedRead");
   const notes = await loadAttachedNotes(app, paths, 2);
   const context = await gatherContext(app, settings, OFF, "question", undefined, [], [], undefined, undefined, notes);
-  expect(context).toEqual(legacy);
+  expect(context).toEqual(direct);
   expect(read).toHaveBeenCalledOnce();
 });

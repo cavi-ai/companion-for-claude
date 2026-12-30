@@ -2,7 +2,6 @@ import { parse } from "yaml";
 import { describe, expect, it, vi } from "vitest";
 import { ResearchRepository, type ImportSourceInput, type ResearchRepositoryIO } from "../../src/research/repository";
 import { isStaleEvidence } from "../../src/research/graph";
-import { fnv1aHex } from "../../src/hashing";
 import { draftMarkdownFingerprint, parseDraftSections } from "../../src/research/draftSections";
 
 class MemoryIO implements ResearchRepositoryIO {
@@ -500,10 +499,9 @@ async function outlineFixture() {
   return { io, repo, project, outline };
 }
 
-describe("research document format v2", () => {
-  it("writes the outline without old markers", async () => {
+describe("research document format", () => {
+  it("writes the outline with one provenance block", async () => {
     const { outline } = await outlineFixture();
-    expect(outline.content).not.toContain("cavi:draft-section");
     expect(outline.content).toContain("## Claim\n\nResult.");
     expect(outline.content).toContain("```claude-provenance");
   });
@@ -514,33 +512,5 @@ describe("research document format v2", () => {
     io.files.set(outline.path, (io.files.get(outline.path) ?? "").replace("## Claim\n", "## Renamed\n"));
     await expect(repo.acceptDraftSection({ documentPath: outline.path, preview: section, envelope: { ...section.envelope, provider: "anthropic", model: "m", claimFingerprint: "x" }, markdown: "Text [@smith2025].", currentEvidence: section.envelope.evidence, currentClaimFingerprint: "x" }))
       .rejects.toThrow(/not found — restore the heading/);
-  });
-
-  it("converts a v1 document in place", async () => {
-    const { io, repo, project } = await outlineFixture();
-    const envelope = { id: "claim-old", claimPaths: [`${project.path.replace(/\/Project\.md$/, "")}/Claims/Claim.md`], evidence: [], citations: [], provider: "companion", model: "evidence-outline-v1", generatedAt: "outline" };
-    const content = "## Claim\n\nOld body.";
-    const v1 = `<!-- cavi:draft-section version=1 meta=${encodeURIComponent(JSON.stringify(envelope))} fingerprint=fnv1a-${fnv1aHex(content)} -->\n${content}\n<!-- cavi:draft-section:end id=claim-old -->`;
-    const oldPath = `${project.path.replace(/\/Project\.md$/, "")}/Documents/Old.md`;
-    io.files.set(oldPath, `---\ntitle: "Old"\ntype: "research-document"\nproject: "[[${project.path}]]"\ndocument_kind: "outline"\nclaims: []\n---\n# Old\n\n${v1}\n`);
-    expect(await repo.convertDocumentFormat(oldPath)).toBe(1);
-    const converted = io.files.get(oldPath) ?? "";
-    expect(converted.startsWith("---\ntitle: \"Old\"")).toBe(true);
-    expect(converted).not.toContain("cavi:draft-section");
-    expect(converted).toContain("# Old\n\n## Claim\n\nOld body.");
-    expect(parseDraftSections(converted.replace(/^---\n[\s\S]*?\n---\n/, ""))).toMatchObject({ format: "v2", issues: [], sections: [{ heading: "Claim", markdown: "Old body.", modifiedSinceReview: false }] });
-    expect(await repo.convertDocumentFormat(oldPath)).toBe(0);
-  });
-
-  it("convertDocumentFormat rejects stray prose and leaves the file unchanged", async () => {
-    const { io, repo, project } = await outlineFixture();
-    const envelope = { id: "claim-old", claimPaths: [`${project.path.replace(/\/Project\.md$/, "")}/Claims/Claim.md`], evidence: [], citations: [], provider: "companion", model: "evidence-outline-v1", generatedAt: "outline" };
-    const content = "## Claim\n\nOld body.";
-    const v1 = `<!-- cavi:draft-section version=1 meta=${encodeURIComponent(JSON.stringify(envelope))} fingerprint=fnv1a-${fnv1aHex(content)} -->\n${content}\n<!-- cavi:draft-section:end id=claim-old -->`;
-    const oldPath = `${project.path.replace(/\/Project\.md$/, "")}/Documents/Stray.md`;
-    const original = `---\ntitle: "Stray"\ntype: "research-document"\nproject: "[[${project.path}]]"\ndocument_kind: "outline"\nclaims: []\n---\n# Stray\n\n${v1}\n\nMy own paragraph.\n`;
-    io.files.set(oldPath, original);
-    await expect(repo.convertDocumentFormat(oldPath)).rejects.toThrow(/outside a managed section/);
-    expect(io.files.get(oldPath)).toBe(original);
   });
 });

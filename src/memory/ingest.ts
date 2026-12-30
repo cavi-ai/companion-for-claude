@@ -1,10 +1,10 @@
 // The one place a digest becomes a note. Enforces the security contract: every
 // text field is sanitized before anything is rendered or written. Two sources
-// feed the same tail: a Claude Code CLI transcript (adapter A) or an in-app
+// feed the same tail: a session another agent recorded (adapter A) or an in-app
 // Companion conversation (adapter B). source → digest → sanitize → render → write.
 
 import { App, TFile } from "obsidian";
-import { digestTranscript, type SessionDigest } from "./transcript";
+import type { SessionDigest } from "./transcript";
 import { digestConversation, type ConversationMeta } from "./conversationDigest";
 import { sanitizeWithReport } from "./sanitize";
 import { renderDigestNote, writeDigestNote } from "./note";
@@ -17,16 +17,6 @@ export interface PersistDeps {
   baseTags: string[];
 }
 
-export interface IngestDeps extends PersistDeps {
-  /** Reads the raw .jsonl for a session (injected for testability). */
-  read: (path: string) => Promise<string>;
-}
-
-export interface IngestTarget {
-  id: string;
-  path: string;
-}
-
 export interface IngestResult {
   file: TFile;
   sessionId: string;
@@ -36,7 +26,7 @@ export interface IngestResult {
 /**
  * Sanitize every text field, render, and idempotently write the digest note.
  * The dedup key is resolved once and stamped onto the digest so the rendered
- * `claude-session:` frontmatter is the SAME value writeDigestNote matches on
+ * `session_id:` frontmatter is the SAME value writeDigestNote matches on
  * (otherwise a digest with no sessionId renders an empty key and re-ingest dupes).
  */
 async function persistDigest(deps: PersistDeps, digest: SessionDigest, fallbackId: string): Promise<IngestResult> {
@@ -66,10 +56,9 @@ async function persistDigest(deps: PersistDeps, digest: SessionDigest, fallbackI
   return { file, sessionId, redactions };
 }
 
-/** Adapter A: ingest a Claude Code CLI transcript file. */
-export async function ingestSession(deps: IngestDeps, target: IngestTarget): Promise<IngestResult> {
-  const jsonl = await deps.read(target.path);
-  return persistDigest(deps, digestTranscript(jsonl), target.id);
+/** Adapter A: ingest a session read from an agent host. */
+export async function ingestSession(deps: PersistDeps, session: { id: string; digest(): Promise<SessionDigest> }): Promise<IngestResult> {
+  return persistDigest(deps, await session.digest(), session.id);
 }
 
 /** Adapter B: ingest the in-app Companion conversation itself. */

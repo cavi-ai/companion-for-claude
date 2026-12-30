@@ -11,12 +11,15 @@ import { COMPANION_APP_DIR, companionDataDir as sharedCompanionDataDir } from ".
 import { GLOBAL_SKILL_HOSTS, buildCompanionVaultSkillMd } from "../../src/integrations/skillTemplate";
 import { McpHttpServer } from "../../src/mcp/server";
 import { VaultTools } from "../../src/mcp/vaultTools";
+import { MCP_PROTOCOL_VERSION } from "../../src/mcp/protocol";
+import { REQUEST_META } from "../fakes/mcpClient";
 
 const execFileAsync = promisify(execFile);
 
 interface RecordedCall {
   method: string;
   params: Record<string, unknown>;
+  headers: http.IncomingHttpHeaders;
 }
 
 const tempDirs: string[] = [];
@@ -32,14 +35,12 @@ async function startMockMcpBridge(
   token: string,
   recorded: RecordedCall[],
   options: {
-    initializeResponse?: object;
-    notificationStatus?: number;
+    discoverResponse?: object;
+    discoverStatus?: number;
     disableWrites?: boolean;
     activeNote?: { path: string; selection?: string; excerpt?: string } | null;
   } = {},
 ) {
-  let activeSession = "sess-1";
-  let staleOnce = false;
   const server = http.createServer((req, res) => {
     const auth = req.headers.authorization;
     if (auth !== `Bearer ${token}`) {
@@ -51,29 +52,20 @@ async function startMockMcpBridge(
     req.on("data", (chunk) => { body += chunk; });
     req.on("end", () => {
       const msg = JSON.parse(body || "{}") as { id?: string | number; method: string; params?: Record<string, unknown> };
-      recorded.push({ method: msg.method, params: msg.params ?? {} });
+      recorded.push({ method: msg.method, params: msg.params ?? {}, headers: req.headers });
 
-      if (msg.method === "initialize") {
-        res.writeHead(200, { "content-type": "application/json", "mcp-session-id": activeSession });
-        res.end(JSON.stringify(options.initializeResponse ?? {
+      if (msg.method === "server/discover") {
+        res.writeHead(options.discoverStatus ?? 200, { "content-type": "application/json" });
+        res.end(JSON.stringify(options.discoverResponse ?? {
           jsonrpc: "2.0",
           id: msg.id,
-          result: { protocolVersion: "2025-06-18", serverInfo: { name: "companion-mock", version: "1.0.0" }, capabilities: {} },
+          result: {
+            resultType: "complete",
+            supportedVersions: [MCP_PROTOCOL_VERSION],
+            capabilities: {},
+            _meta: { "io.modelcontextprotocol/serverInfo": { name: "companion-mock", version: "1.0.0" } },
+          },
         }));
-        return;
-      }
-
-      if (msg.method === "notifications/initialized") {
-        res.writeHead(options.notificationStatus ?? 202);
-        res.end();
-        return;
-      }
-
-      if (staleOnce && req.headers["mcp-session-id"] === activeSession && msg.method === "tools/call") {
-        staleOnce = false;
-        activeSession = "sess-2";
-        res.writeHead(404);
-        res.end("session not found");
         return;
       }
 
@@ -96,7 +88,7 @@ async function startMockMcpBridge(
           }));
           return;
         }
-        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32002, message: "resource not found" } }));
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "resource not found" } }));
         return;
       }
 
@@ -108,7 +100,7 @@ async function startMockMcpBridge(
           res.end(JSON.stringify({
             jsonrpc: "2.0",
             id: msg.id,
-            error: { code: -32601, message: "Unknown tool: update_frontmatter" },
+            error: { code: -32602, message: "Unknown tool: update_frontmatter" },
           }));
           return;
         }
@@ -131,7 +123,6 @@ async function startMockMcpBridge(
   if (!address || typeof address === "string") throw new Error("failed to bind loopback server");
   return {
     url: `http://127.0.0.1:${address.port}/mcp`,
-    triggerStaleSessionOnce: () => { staleOnce = true; },
   };
 }
 
@@ -220,10 +211,11 @@ describe("COMPANION_VAULT_CLI_SOURCE real subprocess", () => {
   });
 
   it.each([
-    { label: "a JSON-RPC initialize error", options: { initializeResponse: { jsonrpc: "2.0", id: "cv-init", error: { code: -32601 } } }, code: "BAD_RESPONSE", notified: false },
-    { label: "an unrelated JSON-RPC response", options: { initializeResponse: { jsonrpc: "2.0", id: "unrelated", result: {} } }, code: "BAD_RESPONSE", notified: false },
-    { label: "a rejected initialized notification", options: { notificationStatus: 404 }, code: "HTTP_ERROR", notified: true },
-  ])("reports not ready after $label", async ({ options, code, notified }) => {
+    { label: "a bridge on another revision", options: { discoverStatus: 400, discoverResponse: { jsonrpc: "2.0", id: "cv-discover", error: { code: -32022, message: "Unsupported protocol version" } } }, code: "BAD_RESPONSE" },
+    { label: "a discovery result without the served revision", options: { discoverResponse: { jsonrpc: "2.0", id: "cv-discover", result: { supportedVersions: ["1999-01-01"] } } }, code: "BAD_RESPONSE" },
+    { label: "an unrelated JSON-RPC response", options: { discoverResponse: { jsonrpc: "2.0", id: "unrelated", result: {} } }, code: "BAD_RESPONSE" },
+    { label: "an HTTP error without a JSON-RPC body", options: { discoverStatus: 404, discoverResponse: { error: "Not found" } }, code: "HTTP_ERROR" },
+  ])("reports not ready after $label", async ({ options, code }) => {
     const tmp = await makeTempDir();
     const script = path.join(tmp, "companion-vault.mjs");
     const connPath = path.join(tmp, "bridge.json");
@@ -237,7 +229,7 @@ describe("COMPANION_VAULT_CLI_SOURCE real subprocess", () => {
 
     expect(res.code).toBe(2);
     expect(JSON.parse(res.stdout)).toMatchObject({ ok: false, code });
-    expect(recorded.map(({ method }) => method)).toEqual(notified ? ["initialize", "notifications/initialized"] : ["initialize"]);
+    expect(recorded.map(({ method }) => method)).toEqual(["server/discover"]);
   });
 
   it("pings status, lists vaults without exposing bearer tokens, and forwards search/read/memory/research", async () => {
@@ -278,7 +270,11 @@ describe("COMPANION_VAULT_CLI_SOURCE real subprocess", () => {
       args: { query: "rag", curation_status: "inbox", tag: "ai", limit: 5 },
     });
 
-    bridge.triggerStaleSessionOnce();
+    const sent = recorded.at(-1)!;
+    expect(sent.params._meta).toEqual({ ...REQUEST_META, "io.modelcontextprotocol/clientInfo": { name: "companion-vault-cli", version: "1.0.0" } });
+    expect(sent.headers).toMatchObject({ "mcp-protocol-version": MCP_PROTOCOL_VERSION, "mcp-method": "tools/call", "mcp-name": "vault_search" });
+    expect(sent.headers["mcp-session-id"]).toBeUndefined();
+
     const read = await runCli(script, ["read", "Notes/Alpha.md", "--offset", "10", "--max-chars", "120", "--connection", connPath, "--no-launch"], env);
     expect(read.code).toBe(0);
     expect(JSON.parse(read.stdout)).toEqual({

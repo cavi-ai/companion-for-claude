@@ -59,6 +59,26 @@ describe("chapter map output", () => {
     expect(videoFields(map)).toEqual({ chapters: 2, key_moments: ["2:10 — Wind makes waves"], transcript_summary: "Tides <b>and</b> ```waves```." });
   });
 
+  it("keeps jump targets for late chapters and moments inside the transcript budget", () => {
+    const transcript = {
+      chapters: [],
+      segments: [
+        { start: 0, text: "Opening. " + "x".repeat(199_990) },
+        { start: 45, text: "Tides." },
+        { start: 130, text: "Waves." },
+        { start: 270, text: "Closing." },
+      ],
+    };
+    const html = renderChapterMap({ ...map, moments: [{ time: 270, moment: "Closing" }] }, { title: "Tide Talk", transcript });
+    const data = JSON.parse(/id="lv-data">([^<]+)/.exec(html)![1]!) as { segments: { start: number; text: string }[] };
+    expect(data.segments.map((s) => s.start)).toEqual([...data.segments.map((s) => s.start)].sort((a, b) => a - b));
+    for (const [, time] of html.matchAll(/data-jump="(\d+)"/g)) {
+      const row = data.segments.find((s) => s.start === Number(time));
+      expect(row?.text).toBeTruthy();
+    }
+    expect(data.segments.map((s) => s.text).join("").length).toBeLessThanOrEqual(200_000);
+  });
+
   it("prompts with the declared chapters and the transcript lines", () => {
     const prompt = chapterMapPrompt({ title: "Tide Talk", channel: "Ocean Lab", transcript: { ...TRANSCRIPT, chapters: [{ start: 130, title: "Waves" }] } });
     expect(prompt).toContain("Channel: Ocean Lab\nChapters the video declares:\n2:10 Waves\n<transcript>\n0:00 Welcome to the talk.");

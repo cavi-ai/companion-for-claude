@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { App } from "obsidian";
 import { ingestSession, ingestConversation } from "../src/memory/ingest";
+import { digestTranscript } from "../src/memory/transcript";
 
 const rec = (o: object) => JSON.stringify(o);
 
@@ -23,13 +24,14 @@ const jsonl = [
 ].join("\n");
 
 function deps(app: App) {
-  return { app, read: async () => jsonl, folder: "Claude/Sessions", baseTags: ["claude", "session"] };
+  return { app, folder: "Claude/Sessions", baseTags: ["claude", "session"] };
 }
+const session = (id: string, text = jsonl) => ({ id, digest: async () => digestTranscript(text) });
 
 describe("ingestSession", () => {
   it("never writes an unsanitized secret to the vault and reports redactions", async () => {
     const app = new App();
-    const res = await ingestSession(deps(app), { id: "sec1", path: "/p/sec1.jsonl" });
+    const res = await ingestSession(deps(app), session("sec1"));
     const content = await app.vault.cachedRead(res.file);
     expect(content).not.toContain("sk-ant-api03-DEADBEEFDEADBEEFDEADBEEF");
     expect(content).toContain("‹REDACTED›");
@@ -39,8 +41,8 @@ describe("ingestSession", () => {
 
   it("is idempotent — re-ingesting the same session updates one note", async () => {
     const app = new App();
-    await ingestSession(deps(app), { id: "sec1", path: "/p/sec1.jsonl" });
-    await ingestSession(deps(app), { id: "sec1", path: "/p/sec1.jsonl" });
+    await ingestSession(deps(app), session("sec1"));
+    await ingestSession(deps(app), session("sec1"));
     const all = app.vault.getMarkdownFiles().filter((f) => f.path.startsWith("Claude/Sessions/"));
     expect(all.length).toBe(1);
   });
@@ -49,10 +51,9 @@ describe("ingestSession", () => {
     const noId = [
       rec({ type: "user", cwd: "/v", timestamp: "2026-06-03T00:00:00Z", message: { role: "user", content: "no session id here" } }),
     ].join("\n");
-    const d = (app: App) => ({ app, read: async () => noId, folder: "Claude/Sessions", baseTags: ["claude"] });
     const app = new App();
-    const r1 = await ingestSession(d(app), { id: "fileabc", path: "/p/x.jsonl" });
-    await ingestSession(d(app), { id: "fileabc", path: "/p/x.jsonl" });
+    const r1 = await ingestSession(deps(app), session("fileabc", noId));
+    await ingestSession(deps(app), session("fileabc", noId));
     const all = app.vault.getMarkdownFiles().filter((f) => f.path.startsWith("Claude/Sessions/"));
     expect(all.length).toBe(1); // not duplicated
     expect(r1.sessionId).toBe("fileabc");

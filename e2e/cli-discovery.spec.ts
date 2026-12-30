@@ -21,7 +21,7 @@ esac
     await writeFile(join(bin, "opencode"), `#!/bin/sh
 case "$*" in
   *--version*) printf '8.8.8\\n' ;;
-  *"auth list"*) printf '2 credentials\\n' ;;
+  *"auth list"*) printf '[{"id":"a","name":"A","connections":[{"type":"credential","id":"cred_a","label":"API key","method":"key"}]},{"id":"b","name":"B","connections":[{"type":"env","name":"B_API_KEY"}]}]\\n' ;;
 esac
 `);
     await chmod(join(bin, "codex"), 0o755);

@@ -1,4 +1,5 @@
 import { createServer } from "node:net";
+import { mcpPost } from "../test/fakes/mcpClient";
 import { expect, test } from "./fixtures";
 
 async function freePort(): Promise<number> {
@@ -45,10 +46,9 @@ test("vault_search with a type filter matches notes of its subtypes over the liv
     });
     let id = 0;
     const rpc = async (method: string, params: Record<string, unknown> = {}) => {
-      const res = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${bearer}` }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) });
+      const res = await fetch(`http://127.0.0.1:${port}/mcp`, mcpPost(bearer, ++id, method, params));
       return (await res.json()) as { result?: Record<string, unknown>; error?: unknown };
     };
-    await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "0" } });
 
     const search = await rpc("tools/call", { name: "vault_search", arguments: { query: "heron", type: "source" } });
     const text = JSON.stringify(search.result);

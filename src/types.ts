@@ -1,7 +1,9 @@
 // Shared types for the Claude Companion plugin.
 
+import type { HostRecord } from "./integrations/hosts";
 import type { ResearchModel } from "./research/researchModel";
 import { DEFAULT_DEVICE_MODEL } from "./device/models";
+import { MODELS_DEV_URL } from "./models/modelsDev";
 import type { TurnMediaReference, TurnContextAttachments } from "./chat/turnSources";
 import type { CitationTarget } from "./chat/provenance";
 
@@ -33,6 +35,8 @@ export interface ChatMessage {
    * Used to re-render tool chips on conversation replay; never sent to the model.
    */
   toolTrace?: ToolTraceEntry[];
+  /** Set when the model declined this turn: the exchange stays visible and later requests leave it out. */
+  refusal?: RefusalDetails;
 }
 
 /** One tool call as shown in the chat UI (not the wire format). */
@@ -50,12 +54,6 @@ export interface ContextToggles {
   selection: boolean;
   linkedNotes: boolean;
   searchVault: boolean;
-}
-
-export interface ClaudeModel {
-  id: string;
-  label: string;
-  hint?: string;
 }
 
 export type AuthMode = "apiKey" | "oauthToken" | "environment";
@@ -94,8 +92,11 @@ export interface PluginSettings {
   oauthToken: string;
   /** Override base URL for the Anthropic API (e.g. a gateway). Empty = api.anthropic.com. */
   baseUrl: string;
+  /** The chosen Claude API model id; empty until the user picks one. */
   model: string;
   customModel: string;
+  /** Price catalog behind the session cost; empty turns price lookups off. */
+  priceCatalogUrl: string;
   maxTokens: number;
   systemPrompt: string;
   /** Where the artifact "Open" button sends a rendered artifact. */
@@ -125,22 +126,33 @@ export interface PluginSettings {
   ollamaUtilityModel: string;
   /** Route cheap "utility" work (summarize/tag/ingest) to this backend. */
   utilityBackend: "claude" | "ollama" | "custom";
+  /** Utility model on the Claude backend; empty = the chat model. */
+  utilityModel: string;
+  /** Whole-inbox enrichment and folder tagging go to the utility provider as one batch when it offers batches. */
+  utilityBatchRuns: boolean;
   /** Model that judges uncertain tag merges: the utility model, or a separate local model. */
   classifierBackend: "utility" | "ollama" | "custom";
   /** Classifier model id; empty = the backend's configured model. Ignored for "utility". */
   classifierModel: string;
   /** Chat backend: always Claude, always local, auto (Claude with local
    *  fallback), custom (an OpenAI-compatible endpoint), or the user's
-   *  Claude Code / Codex / OpenCode / Antigravity CLI sign-in (desktop only). */
-  chatBackend: "claude" | "local" | "auto" | "custom" | "device" | "claude-cli" | "codex-cli" | "opencode-cli" | "agy-cli";
+   *  Claude Code / Codex / OpenCode / Antigravity CLI sign-in or an Agent
+   *  Client Protocol agent (desktop only). */
+  chatBackend: "claude" | "local" | "auto" | "custom" | "device" | "claude-cli" | "codex-cli" | "opencode-cli" | "agy-cli" | "acp-cli";
   /** Pinned on-device GPU model. Assets are cached separately on each device. */
   deviceChatModel: string;
+  /** The chosen Claude Code model selector. */
+  claudeCodeModel: string;
   /** Codex CLI model id passed as `-m`; empty lets the CLI pick its own default. */
   codexModel: string;
-  /** OpenCode CLI model id passed as `-m` (e.g. "anthropic/claude-sonnet-5"); empty lets the CLI pick its own default. */
+  /** OpenCode CLI model id passed as `-m` (`provider/model`); empty lets the CLI pick its own default. */
   opencodeModel: string;
   /** Antigravity CLI model id passed as `--model`; empty lets the CLI pick its own default. */
   agyModel: string;
+  /** Command line that starts the Agent Client Protocol agent; empty = none configured. */
+  acpCommand: string;
+  /** Model id the ACP agent reported; empty keeps the agent's own default. */
+  acpModel: string;
   /** Model behind every explicit research action. */
   researchModel: ResearchModel;
 
@@ -167,7 +179,7 @@ export interface PluginSettings {
   // ----- semantic search (local embeddings) -----
   /** Build a local vector index so the vault is searchable by meaning. */
   semanticEnabled: boolean;
-  /** Ollama embedding model (e.g. nomic-embed-text). Local + private. */
+  /** Ollama embedding model; empty until one is chosen. Local + private. */
   embeddingModel: string;
   /** Which engine computes embeddings: the bundled in-webview model, Ollama,
    *  or the custom OpenAI-compatible endpoint. */
@@ -200,6 +212,8 @@ export interface PluginSettings {
   agentMaxIterations: number;
   /** When a turn hits the iteration cap, continue it automatically (bounded chain). */
   agentAutoContinue: boolean;
+  /** Ask the Anthropic API for short notes between the tool calls of an agent turn. */
+  agentProgressNotes: boolean;
   /** Run prompt-template notes that carry a schedule or on_note trigger while Obsidian is open. */
   standingOrdersEnabled: boolean;
   /** Show a Notice + status-bar item when a turn finishes while its chat view is closed. */
@@ -212,6 +226,8 @@ export interface PluginSettings {
   braveSearchApiKey: string;
   /** Offer the web_fetch agent tool (reads one public page per explicit call). */
   webFetchEnabled: boolean;
+  /** On the Anthropic API, the provider runs whichever of the two web tools above are on, in chat and in standing orders. */
+  serverWebTools: boolean;
 
   // ----- MCP bridge (vault-as-MCP-server) -----
   /** Run a local MCP server exposing vault tools to Claude Code / Desktop. */
@@ -253,9 +269,11 @@ export interface PluginSettings {
   /** Test-only override of the GitHub API base; empty uses api.github.com. */
   publishApiBase: string;
 
-  // ----- episodic memory (capture Claude Code sessions into the vault) -----
+  // ----- episodic memory (capture agent sessions into the vault) -----
   /** Master switch for the session-memory feature (commands + view). */
   memoryEnabled: boolean;
+  /** Agent hosts whose sessions are listed for import; the others are never read. */
+  memorySessionHosts: Partial<Record<HostRecord["id"], boolean>>;
   /** Folder where session digest notes are written. */
   memoryFolder: string;
   /** Default state of the "ingest on save" checkbox in the chat view. */
@@ -273,6 +291,8 @@ export interface PluginSettings {
   sourceCaptureEnabled: boolean;
   /** Auto-enrich files as they appear in the inbox folder (vs. manual command only). */
   sourceEnrichOnCreate: boolean;
+  /** Allow source enrichment to contact YouTube for missing transcripts. */
+  sourceFetchYoutubeCaptions: boolean;
   /** Append one line per enrichment phase to a diagnostics log, to find where a crash happened. */
   enrichmentDiagnostics: boolean;
   /** One-time consent for auto-enriching inbox files with the utility model ("ask" until the user chooses). */
@@ -315,8 +335,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   authMode: "apiKey",
   oauthToken: "",
   baseUrl: "",
-  model: "claude-sonnet-5-5",
+  model: "",
   customModel: "",
+  priceCatalogUrl: MODELS_DEV_URL,
   maxTokens: 20000,
   systemPrompt:
     "You are Claude, working inside the user's Obsidian vault. Be concise and precise. " +
@@ -341,15 +362,20 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 
   deviceChatModel: DEFAULT_DEVICE_MODEL,
   ollamaHost: "http://localhost:11434",
-  ollamaModel: "llama3.1",
+  ollamaModel: "",
   ollamaUtilityModel: "",
   utilityBackend: "claude",
+  utilityModel: "",
+  utilityBatchRuns: false,
   classifierBackend: "utility",
   classifierModel: "",
   chatBackend: "claude",
+  claudeCodeModel: "",
   codexModel: "",
   opencodeModel: "",
   agyModel: "",
+  acpCommand: "",
+  acpModel: "",
   researchModel: "chat",
 
   openaiCompatHost: "",
@@ -363,7 +389,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   zoteroApiKey: "",
 
   semanticEnabled: true,
-  embeddingModel: "nomic-embed-text",
+  embeddingModel: "",
   embeddingEngine: "builtin",
   builtinEmbeddingModel: "builtin:snowflake-arctic-embed-xs",
   /** Set once the built-in embedding-model download prompt has been shown. */
@@ -384,12 +410,14 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   selectionActionEnabled: true,
   agentMaxIterations: 10,
   agentAutoContinue: false,
+  agentProgressNotes: false,
   standingOrdersEnabled: true,
   notifyOnTurnComplete: true,
   webSearchEnabled: false,
   webSearchEngine: "duckduckgo",
   braveSearchApiKey: "",
   webFetchEnabled: false,
+  serverWebTools: false,
 
   mcpEnabled: false,
   mcpPort: 22360,
@@ -412,6 +440,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   publishApiBase: "",
 
   memoryEnabled: true,
+  memorySessionHosts: { "claude-code": true, codex: false, opencode: false },
   memoryFolder: "Claude/Sessions",
   memoryIngestOnSave: false,
   memoryBaseTags: ["claude", "session"],
@@ -421,6 +450,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 
   sourceCaptureEnabled: true,
   sourceEnrichOnCreate: true,
+  sourceFetchYoutubeCaptions: false,
   enrichmentDiagnostics: false,
   sourceCaptureConsent: "ask",
   sourceInboxFolder: "Clippings",
@@ -440,19 +470,10 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   settingsShowAdvanced: false,
 };
 
-/**
- * The pre-0.12.1 default system prompt told the model to PREFER artifacts;
- * persisted settings keep it forever, so those installs see artifact-everything
- * behavior long after the default changed. Upgrade only an exact match of the
- * legacy default — never a user-customized prompt.
- */
-const LEGACY_DEFAULT_SYSTEM_PROMPT =
-  "You are Claude, working inside the user's Obsidian vault. Be concise and precise. " +
-  "When the user asks for a plan, report, diagram, or anything visual, prefer producing a single " +
-  "self-contained HTML artifact in a ```claude-html code block using the provided design system.";
-
-export function migrateSystemPrompt(value: string | undefined): string | undefined {
-  return value !== undefined && value.trim() === LEGACY_DEFAULT_SYSTEM_PROMPT ? DEFAULT_SETTINGS.systemPrompt : undefined;
+/** Why a model declined a request; either field is null when the provider names none. */
+export interface RefusalDetails {
+  category: string | null;
+  explanation: string | null;
 }
 
 /** Streaming callbacks for a single Claude request. */
@@ -461,13 +482,21 @@ export interface StreamHandlers {
   onDone?: (full: string) => void;
   onError?: (err: Error) => void;
   /** Token usage reported by the provider (Anthropic only). */
-  onUsage?: (usage: import("./claude/sse").TokenUsage) => void;
+  onUsage?: (usage: import("./usage/tokens").ReportedUsage) => void;
   /** Incremental extended-thinking text (Anthropic, when thinking is on). */
   onThinking?: (delta: string) => void;
+  /** A short note on what an agent turn is doing, written between tool calls (requested with `thinkingDisplay: "updates"`). */
+  onProgress?: (note: string) => void;
   /** A completed `tool_use` block streamed by the model (agent mode, Anthropic only). */
   onToolUse?: (block: import("./providers/types").ToolUseBlock) => void;
+  /** A tool the provider runs itself started, or finished when `result` is set. */
+  onServerTool?: (step: import("./providers/types").ServerToolStep) => void;
+  /** The finished message, once a stream has ended and before `onDone`; a buffered reply has none. */
+  onMessage?: (message: import("./providers/types").AssistantMessage) => void;
   /** Called when generation stopped at the output-token limit (response truncated). */
   onTruncated?: () => void;
+  /** The model declined the request. Called before `onDone`; text already streamed stays valid. */
+  onRefusal?: (details: RefusalDetails) => void;
   /** Final stop reason when the stream ends (e.g. "end_turn", "tool_use"). */
   onStopReason?: (reason: string) => void;
 }

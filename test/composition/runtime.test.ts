@@ -120,7 +120,7 @@ describe("buildBuildController", () => {
     const m = {
       getAbstractFileByPath: vi.fn((p: string) => (p === note.path ? note : p === "folder" ? { path: "folder" } : null)),
       cachedRead: vi.fn(async () => "cached"),
-      process: vi.fn(async () => "processed"),
+      modify: vi.fn(async () => undefined),
       create: vi.fn(async () => undefined),
       openFile: vi.fn(async () => undefined),
       getLeaf: vi.fn(),
@@ -131,7 +131,7 @@ describe("buildBuildController", () => {
     m.getLeaf.mockReturnValue({ openFile: m.openFile });
     const host = {
       app: {
-        vault: { getAbstractFileByPath: m.getAbstractFileByPath, cachedRead: m.cachedRead, process: m.process, create: m.create },
+        vault: { getAbstractFileByPath: m.getAbstractFileByPath, cachedRead: m.cachedRead, modify: m.modify, create: m.create },
         workspace: { getLeaf: m.getLeaf },
       },
       settings: { s: 1 },
@@ -185,15 +185,14 @@ describe("buildBuildController", () => {
     expect(m.cachedRead).toHaveBeenCalledTimes(1);
   });
 
-  it("processFile runs vault.process for a file only", async () => {
+  it("modifyFile writes the replacement content to an existing file only", async () => {
     const { m, note } = rig();
     const vault = captured.build!.vault as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
-    const fn = vi.fn();
-    await vault.processFile!("Plans/a.md", fn);
-    expect(m.process).toHaveBeenCalledWith(note, fn);
-    await expect(vault.processFile!("folder", fn)).rejects.toThrow("File not found");
-    await expect(vault.processFile!("missing", fn)).rejects.toThrow("File not found");
-    expect(m.process).toHaveBeenCalledTimes(1);
+    await vault.modifyFile!("Plans/a.md", "updated");
+    expect(m.modify).toHaveBeenCalledWith(note, "updated");
+    await expect(vault.modifyFile!("folder", "updated")).rejects.toThrow("File not found");
+    await expect(vault.modifyFile!("missing", "updated")).rejects.toThrow("File not found");
+    expect(m.modify).toHaveBeenCalledTimes(1);
   });
 
   it("creates new build documents without an overwrite helper", async () => {

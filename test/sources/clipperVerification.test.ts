@@ -46,10 +46,10 @@ describe("verifyClipperNote", () => {
     expect(result.mismatches[0]?.observed).toContain("template");
   });
 
-  it("accepts the legacy url provenance field", () => {
+  it("accepts url as the provenance field", () => {
     expect(verifyClipperNote({
-      path: "Clippings/Legacy.md",
-      frontmatter: { type: "article", schema_version: "1", url: "https://example.com/legacy", tags: "source" },
+      path: "Clippings/Enriched.md",
+      frontmatter: { type: "article", schema_version: "1", url: "https://example.com/enriched", tags: "source" },
     }, expected).state).toBe("verified");
   });
 });

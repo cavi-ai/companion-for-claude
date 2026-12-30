@@ -1,9 +1,7 @@
-// YouTube transcripts through Defuddle's YouTube extractor: fetch the watch page
-// and let the extractor read the caption track from youtube.com. Runs only when
-// the user opens a video's living view; IO injected.
+// Fetch a YouTube video's caption track for source enrichment and living views.
 
 import Defuddle from "defuddle";
-import { safeWebUrl } from "../discovery/safeUrl";
+import { safePublicWebUrl } from "../discovery/safeUrl";
 import type { WebCaptureIo } from "../research/webCapture";
 import { parseTranscript, youtubeId, type Transcript } from "./transcript";
 
@@ -14,11 +12,13 @@ export interface VideoTranscriptIo extends Pick<WebCaptureIo, "fetchHtml" | "par
 
 /** The video's transcript, or null when the URL is not a YouTube video or it has no captions. */
 export async function fetchVideoTranscript(url: string, io: VideoTranscriptIo): Promise<Transcript | null> {
-  const safe = safeWebUrl(url);
-  if (!safe || !youtubeId(safe)) return null;
-  const html = await io.fetchHtml(safe);
+  const safe = safePublicWebUrl(url);
+  const id = safe && youtubeId(safe);
+  if (!id) return null;
+  const watchUrl = `https://www.youtube.com/watch?v=${id}`;
+  const html = await io.fetchHtml(watchUrl);
   if (!html.trim()) return null;
-  const result = await new Defuddle(io.parseHtml(html), { url: safe, markdown: true, useAsync: true, fetch: io.fetch }).parseAsync();
+  const result = await new Defuddle(io.parseHtml(html), { url: watchUrl, markdown: true, useAsync: true, fetch: io.fetch }).parseAsync();
   const text = result.variables?.transcript;
   return typeof text === "string" ? parseTranscript(text) : null;
 }

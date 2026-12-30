@@ -1,15 +1,19 @@
 import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { App } from "obsidian";
+import { installerHosts } from "../src/integrations/hosts";
 import { WORKFLOWS } from "../src/workflows/catalog";
 import { VaultTools } from "../src/mcp/vaultTools";
 import { composeResourceProviders, substrateResourceProvider, vaultResourceProvider } from "../src/mcp/providers";
 
-const registryPath = fileURLToPath(new URL("../../claude-plugin/capabilities.json", import.meta.url));
+const registryPath = fileURLToPath(new URL("../../agent-plugin/capabilities.json", import.meta.url));
 const present = existsSync(registryPath);
-const bridgePath = fileURLToPath(new URL("../../claude-plugin/bridges/companion-bridge.json", import.meta.url));
+const bridgePath = fileURLToPath(new URL("../../agent-plugin/bridges/companion-bridge.json", import.meta.url));
 const bridgePresent = existsSync(bridgePath);
+const agentRoot = fileURLToPath(new URL("../../agent-plugin", import.meta.url));
+const installerPath = join(agentRoot, "scripts", "install.mjs");
 
 interface Lens {
   id: string;
@@ -26,7 +30,7 @@ interface Capability {
   lenses?: Lens[];
 }
 
-// The claude-plugin submodule is optional: obsidian-plugin must build and test standalone.
+// The agent-plugin submodule is optional: obsidian-plugin must build and test standalone.
 // Guard the read behind `present` too: describe.skipIf only skips the its, not this
 // synchronous setup, so an unconditional readFileSync would still throw ENOENT.
 describe.skipIf(!present)("Companion adapters ↔ obsidian-agent capability registry", () => {
@@ -90,6 +94,18 @@ describe.skipIf(!present)("Companion adapters ↔ obsidian-agent capability regi
         expect(matches.length, `lens '${cap.id}:${lens.id}' has ${matches.length} workflows`).toBe(1);
       }
     }
+  });
+});
+
+interface Installer {
+  buildInstallPlan(source: string, options: { host: string; scope: "user"; home: string }): { destinationRoot: string };
+}
+
+describe.skipIf(!existsSync(installerPath))("Companion install folders ↔ obsidian-agent installer", () => {
+  it.each(installerHosts().map(({ install }) => [install.host, install.folder] as const))("reads %s's install where the installer writes it", async (host, folder) => {
+    const installer = (await import(installerPath)) as Installer;
+    const home = join(agentRoot, "home");
+    expect(join(home, ...folder)).toBe(installer.buildInstallPlan(agentRoot, { host, scope: "user", home }).destinationRoot);
   });
 });
 

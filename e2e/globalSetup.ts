@@ -1,24 +1,15 @@
-// Runs once before the whole `playwright test` invocation. Local iteration
-// starts the rig by hand (`pnpm run e2e:rig start`) and reuses it across many
-// runs; if none is running yet (e.g. CI), this starts one. Nothing ever stops
-// it — the rig opens once and stays open (`e2e:rig stop` is a manual command
-// nothing calls); CI's rig ends when the runner ends.
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { PLUGIN_ROOT, assertSameObsidian, liveState, startRig } from "./rig/client.ts";
 
-import { spawn } from "node:child_process";
-import { DAEMON_PATH, PLUGIN_ROOT, liveState, readState, waitForHealth } from "./rig/client.ts";
-
-export default async function globalSetup(): Promise<void> {
+export default async function globalSetup(): Promise<() => Promise<void>> {
   const live = await liveState();
-  if (live) return;
-
-  const child = spawn(process.execPath, [DAEMON_PATH], { cwd: PLUGIN_ROOT, detached: true, stdio: "ignore" });
-  child.unref();
-  const deadline = Date.now() + 60_000;
-  let state = await readState();
-  while (!state && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    state = await readState();
+  const state = live ?? await startRig();
+  if (live && process.env.CC_E2E_RELOAD === "1") {
+    const cli = fileURLToPath(new URL("./rig/cli.ts", import.meta.url));
+    execFileSync(process.execPath, [cli, "reload"], { cwd: PLUGIN_ROOT, stdio: "inherit" });
   }
-  if (!state) throw new Error("rig did not write state.json within 60s");
-  await waitForHealth(state);
+
+  await assertSameObsidian(state.obsidianPid);
+  return () => assertSameObsidian(state.obsidianPid);
 }

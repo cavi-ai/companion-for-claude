@@ -2,6 +2,8 @@
 // source-inbox triage view. Obsidian-free so it can be unit-tested.
 
 import type { SourceType } from "./types";
+import { youtubeId } from "../living/transcript";
+import { sourceUrlFromProperties } from "./detect";
 
 export interface InboxFileEntry {
   path: string;
@@ -16,6 +18,7 @@ export interface InboxItem {
   basename: string;
   ext: string;
   type: SourceType;
+  needsTranscript?: boolean;
 }
 
 const SUPPORTED = new Set(["md", "csv"]);
@@ -66,5 +69,11 @@ export function typedInboxItems(entries: InboxFileEntry[], inboxFolder: string, 
     .filter((e) => e.ext === "md" && e.path.startsWith(`${inbox}/`) && e.frontmatter?.source_enriched === true)
     .filter((e) => !organized || !e.path.startsWith(`${organized}/`))
     .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || a.path.localeCompare(b.path))
-    .map((e) => ({ path: e.path, basename: e.basename, ext: e.ext, type: itemType(e) }));
+    .map((e) => {
+      const type = itemType(e);
+      const properties = e.frontmatter ?? {};
+      const summary = typeof properties.transcript_summary === "string" ? properties.transcript_summary.trim() : "";
+      const needsTranscript = type === "video" && !summary && youtubeId(sourceUrlFromProperties(properties) ?? "") !== null;
+      return { path: e.path, basename: e.basename, ext: e.ext, type, ...(needsTranscript ? { needsTranscript } : {}) };
+    });
 }

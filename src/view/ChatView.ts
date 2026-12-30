@@ -21,8 +21,7 @@ import { type MediaAttachment } from "../context/attachments";
 import { type AtItem } from "../context/atMention";
 import { type ChatProject } from "../projects/model";
 import { credentialSetupInputs, needsCredentialSetup } from "../providers/setupState";
-import { EMPTY_SESSION, type SessionUsage } from "../usage/tokens";
-import { type TokenUsage } from "../claude/sse";
+import { EMPTY_SESSION, type ReportedUsage, type SessionUsage } from "../usage/tokens";
 import type { CompanionWorkspaceCard } from "./companionWorkspace";
 import { quickNotice, CompanionNotice as Notice } from "../notice";
 import { ComposerContextManager } from "./ComposerContextManager";
@@ -91,12 +90,13 @@ export class ChatView extends ItemView {
   private get turnRenderUnsubscribe(): (() => void) | null { return this.turn.turnRenderUnsubscribe; }
   private set turnRenderUnsubscribe(v: (() => void) | null) { this.turn.turnRenderUnsubscribe = v; }
   private resumeCliSessionId: string | null = null;
+  private resumeAcpScope: string | null = null;
   private continuationDepth = 0;
   private get session(): SessionUsage { return this.turn.session; }
   private set session(v: SessionUsage) { this.turn.session = v; }
   /** Usage for the in-flight turn; folded into the session once on completion. */
-  private get _turnUsage(): TokenUsage | null { return this.turn.turnUsage; }
-  private set _turnUsage(v: TokenUsage | null) { this.turn.turnUsage = v; }
+  private get _turnUsage(): ReportedUsage[] { return this.turn.turnUsage; }
+  private set _turnUsage(v: ReportedUsage[]) { this.turn.turnUsage = v; }
   /** Per-session chat controls (model, thinking, effort, temp, max). */
   private get controls(): ChatControls { return this.chat.controls; }
   private set controls(v: ChatControls) { this.chat.controls = v; }
@@ -160,6 +160,7 @@ export class ChatView extends ItemView {
       hasMessages: () => this.messages.length > 0,
       renderEmptyState: () => this.renderEmptyState(),
       refreshModelLabel: () => this.refreshModelLabel(),
+      chooseModel: () => this.openModelMenu(),
       openSettings: () => this.openSettings(),
       openWizard: () => {
         const onboarding = (plugin as { onboarding?: () => { openSetupWizard?: () => void } }).onboarding?.();
@@ -235,7 +236,7 @@ export class ChatView extends ItemView {
     });
     this.runners = new TurnRunners(this.app, plugin, this.chat, {
       turnOverrides: () => ({ model: this.turnModelOverride, maxTokens: this.maxTokensOverride }),
-      resumeCliSessionId: () => this.resumeCliSessionId,
+      resumeCliSessionId: () => this.currentResumeCliSessionId(),
       conversationId: () => this.conversationId,
       onWriteGrant: () => this.header.updateWriteGrantPill(),
       renderRecoverableEdit: (conversation) => this.transcript.renderRecoverableEdit(conversation),
@@ -247,7 +248,7 @@ export class ChatView extends ItemView {
       consumeDraft: (conversationId) => this.drafts.consume(conversationId),
       conversationId: () => this.conversationId,
       setConversationId: (id) => { this.conversationId = id; },
-      resumeCliSessionId: () => this.resumeCliSessionId,
+      resumeCliSessionId: () => this.currentResumeCliSessionId(),
       continuationDepth: () => this.continuationDepth,
       setTurnOverrides: ({ model, maxTokens }) => {
         this.turnModelOverride = model;
@@ -272,6 +273,7 @@ export class ChatView extends ItemView {
       agentTurn: (...args) => this.runners.agentTurn(...args),
       streamTurn: (...args) => this.runners.streamTurn(...args),
       refreshBackendPill: () => { void this.refreshBackendPill(); },
+      chooseModel: () => this.openModelMenu(),
       refreshTabTitle: () => this.refreshTabTitle(),
       setSending: (sending) => this.setSending(sending),
       clearInterruptedTurnRow: () => this.transcript.clearInterruptedTurnRow(),
@@ -454,7 +456,7 @@ export class ChatView extends ItemView {
   private attachLiveTurn(conversationId: string, turnId: string): void {
     this.currentTurn = { conversationId, turnId };
     this.setSending(true);
-    this._turnUsage = null;
+    this._turnUsage = [];
     const { bubble, body } = this.transcript.createAssistantBubble();
     const wantThinking = !!(this.controls?.thinking && this.controls?.showThinking);
     this.turnRenderUnsubscribe = this.transcript.startTurnRendering(conversationId, bubble, body, wantThinking, this.plugin.turnService());
@@ -692,16 +694,33 @@ export class ChatView extends ItemView {
     if (!receipt || !continuation) return;
     if (original?.role !== "user") { new Notice("Original request unavailable. Start a new question instead."); return; }
     if (this.conversationId !== conversation.id) this.loadConversation(conversation);
-    const cliBackend = this.plugin.router().chatCapabilities().cliBackend;
-    this.resumeCliSessionId = cliBackend === receipt.backend ? receipt.cliSessionId ?? conversation.cliSessionId ?? null : null;
+    const router = this.plugin.router();
+    const cliBackend = router.chatCapabilities().cliBackend;
+    if (cliBackend && cliBackend === receipt.backend) {
+      const owner = receipt.cliSessionId ? receipt : conversation;
+      const scope = cliBackend === "acp-cli" ? router.acpCli.backend.protocol?.sessionScope : undefined;
+      if (owner.cliSessionScope === scope && (cliBackend !== "acp-cli" || scope)) {
+        this.resumeCliSessionId = owner.cliSessionId ?? null;
+        this.resumeAcpScope = scope ?? null;
+      }
+    }
     this.continuationDepth = continuation.depth;
     try {
       await this.run(continuation.prompt, continuation.display, undefined, { media: readTurnMedia([original]), sources: readTurnContext([original]) });
     } catch (error) { new Notice(`Request not sent. ${errorMessage(error)}`); }
     finally {
       this.resumeCliSessionId = null;
+      this.resumeAcpScope = null;
       this.continuationDepth = 0;
     }
+  }
+
+  private currentResumeCliSessionId(): string | null {
+    if (this.resumeAcpScope) {
+      const router = this.plugin.router();
+      if (router.chatCapabilities().cliBackend !== "acp-cli" || router.acpCli.backend.protocol?.sessionScope !== this.resumeAcpScope) return null;
+    }
+    return this.resumeCliSessionId;
   }
 
   // ---------- rendering ----------

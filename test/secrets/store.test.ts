@@ -1,9 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS } from "../../src/types";
 import type { App } from "obsidian";
-import { setApiVersion } from "../fakes/obsidian";
 import {
-  MIN_SECRET_API,
   SECRET_FIELDS,
   createSecretStore,
   hydrate,
@@ -182,12 +180,9 @@ describe("writeSecret", () => {
 describe("createSecretStore", () => {
   const appWith = (secretStorage: unknown): App => ({ secretStorage } as unknown as App);
 
-  afterEach(() => setApiVersion(MIN_SECRET_API));
-
-  it("is unavailable below the version that encrypts at rest", () => {
-    setApiVersion("1.11.4");
+  it("is available when Obsidian provides the API", () => {
     const store = createSecretStore(appWith({ getSecret: () => null, setSecret: () => {} }));
-    expect(store.available()).toBe(false);
+    expect(store.available()).toBe(true);
   });
 
   it("is unavailable when the API is absent", () => {

@@ -1,0 +1,5 @@
+{"type":"step_start","timestamp":1790137495855,"sessionID":"ses_fixture","part":{"id":"prt_a_0","sessionID":"ses_fixture","messageID":"msg_a","type":"step-start","snapshot":"snap_1"}}
+{"type":"retry","timestamp":1790137495865,"sessionID":"ses_fixture","messageID":"msg_a","attempt":1,"nextRetryAt":1790137497855,"error":{"type":"provider.rate-limit","message":"Rate limited"}}
+{"type":"text","timestamp":1790137495875,"sessionID":"ses_fixture","part":{"id":"prt_a_1","sessionID":"ses_fixture","messageID":"msg_a","type":"text","text":"partial","time":{"start":1790137495870,"end":1790137495875}}}
+{"type":"step_finish","timestamp":1790137495885,"sessionID":"ses_fixture","part":{"id":"prt_a_2","sessionID":"ses_fixture","messageID":"msg_a","type":"step-finish","reason":"stop","snapshot":"snap_1","cost":0,"tokens":{"input":12001,"output":48,"reasoning":55,"cache":{"read":6656,"write":0}}}}
+{"type":"error","timestamp":1790137495895,"sessionID":"ses_fixture","error":{"type":"provider.auth","message":"Invalid API key"}}

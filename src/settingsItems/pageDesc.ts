@@ -21,5 +21,5 @@ export const PAGE_DESC = {
   publishing:
     "Publish a note or an artifact as a secret GitHub Gist: anyone with the link can read it and nobody else can find it. "
     + "Needs a fine-grained token with account permission Gists: read and write. Requests run only when you publish, unpublish, or test the token.",
-  memory: "Capture Claude Code CLI sessions for this vault into sanitized digest notes. Desktop-only; sessions are matched by the directory you ran Claude Code in.",
+  memory: "Capture agent sessions for this vault into sanitized digest notes. Desktop-only; sessions are matched by the directory you ran the agent in.",
 };

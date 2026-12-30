@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, it, expect, vi } from "vitest";
 import { CliProvider } from "../../src/providers/cliProvider";
+import { acpBackendFor } from "../../src/cli/backends/acp";
 import { claudeBackend } from "../../src/cli/backends/claude";
 import { codexBackend } from "../../src/cli/backends/codex";
 import { opencodeBackend } from "../../src/cli/backends/opencode";
@@ -34,11 +35,15 @@ function fakeSpawn() {
 function reply(c: FakeChild, backend: CliBackend, t: string): void {
   if (backend.processModel === "persistent") {
     c.stdout.emit("data", Buffer.from(`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"${t}"}}}\n{"type":"result","subtype":"success","result":"${t}","session_id":"s","is_error":false}\n`));
-  } else if (backend.id === "codex-cli") {
+    return;
+  }
+  if (backend.id === "codex-cli") {
     c.stdout.emit("data", Buffer.from(`{"type":"item.completed","item":{"type":"agent_message","text":"${t}"}}\n{"type":"turn.completed","usage":{}}\n`));
   } else {
     c.stdout.emit("data", Buffer.from(`{"type":"text","part":{"text":"${t}"}}\n{"type":"step_finish","part":{"reason":"stop"}}\n`));
   }
+  c.emit("exit", 0);
+  c.emit("close", 0);
 }
 
 function runtime(overrides: Partial<CliRuntime>): CliRuntime {
@@ -53,6 +58,14 @@ function runtime(overrides: Partial<CliRuntime>): CliRuntime {
 }
 
 describe("CLI model discovery cache", () => {
+  it("keeps the picker and header labels consistent for snapshots and repeated IDs", async () => {
+    const provider = new CliProvider(codexBackend, runtime({ listModels: async () => [
+      { id: "alpha", label: "Alpha" }, { id: " alpha ", label: "Other" }, { id: "snap", label: "Alpha" },
+    ] }));
+    expect(await provider.listModels()).toEqual([{ id: "alpha", label: "Alpha" }, { id: "snap", label: "Alpha · snap" }]);
+    expect(provider.modelLabel("snap")).toBe("Alpha · snap");
+  });
+
   it("shares discovery between pickers, keeps labels, and refreshes on request", async () => {
     let calls = 0;
     const p = new CliProvider(codexBackend, runtime({ listModels: async () => [{ id: `m-${++calls}`, label: `Model ${calls}` }] }));
@@ -189,6 +202,7 @@ describe.each([
     const done = p.stream(req, { onText: () => undefined, onError: (e) => { error = e; } });
     await flush();
     t.children[0]!.emit("exit", 3);
+    t.children[0]!.emit("close", 3);
     await done;
     expect(error?.message).toContain(backend.label);
   });
@@ -202,6 +216,7 @@ describe.each([
     p.cancelAll();
     expect(t.children[0]!.signals).toEqual(["SIGTERM"]);
     t.children[0]!.emit("exit", null);
+    t.children[0]!.emit("close", null);
     await expect(done).rejects.toThrow();
   });
 });
@@ -221,7 +236,37 @@ describe("CliProvider abort", () => {
     expect(t.children[1]!.signals).toEqual([]);
     await expect(first).rejects.toThrow();
     reply(t.children[1]!, codexBackend, "ok");
-    t.children[1]!.emit("exit", 0);
     await expect(second).resolves.toBe("ok");
+  });
+});
+
+describe("CliProvider for an ACP agent", () => {
+  function configured(command: string) {
+    const settings = { command };
+    const find = vi.fn(async (backend: CliBackend) => (backend.binary ? { executable: `/bin/${backend.binary}`, version: "" } : null));
+    const listModels = vi.fn(async (backend: CliBackend) => [{ id: `${backend.binary}-model`, label: "M" }]);
+    const rt = runtime({ find, listModels, probe: async (backend) => ({ loggedIn: true, method: `${backend.binary} agent`, version: "4.5.6" }) });
+    return { settings, listModels, provider: new CliProvider(acpBackendFor(() => settings.command), rt, () => "/vault") };
+  }
+
+  it("reports the agent's name and version without claiming a sign-in", async () => {
+    const { provider } = configured("one --acp");
+    expect(await provider.refresh()).toEqual({ ok: true, detail: "one agent 4.5.6 · answers as an ACP agent · /bin/one" });
+  });
+
+  it("drops the check and the models of the previous command", async () => {
+    const { provider, settings, listModels } = configured("one --acp");
+    await provider.refresh();
+    await provider.listModels();
+    settings.command = "two --acp";
+    expect(provider.hasCredentials()).toBe(false);
+    expect(provider.executable()).toBeNull();
+    expect(await provider.listModels()).toEqual([{ id: "two-model", label: "M" }]);
+    expect(listModels).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks for a command when none is set", async () => {
+    const { provider } = configured("");
+    expect(await provider.refresh()).toEqual({ ok: false, detail: "Set the ACP agent command in Companion settings → Provider & model." });
   });
 });

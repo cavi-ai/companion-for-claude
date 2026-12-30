@@ -18,7 +18,7 @@ function cliGate(opts: { backend?: string; signedIn: boolean; refreshSignsIn?: b
   const refresh = vi.fn(async () => {
     state.signedIn = opts.refreshSignsIn ?? false;
   });
-  const signIn: CliSignIn = { label: "Claude Code", signInHint: "run `claude auth login`", available: () => opts.available ?? true, refresh };
+  const signIn: CliSignIn = { label: "Claude Code", notReadyText: () => "Claude Code is not signed in. Run `claude auth login` in a terminal.", available: () => opts.available ?? true, refresh };
   const deps = {
     backend: opts.backend ?? "claude-cli",
     chatProvider: () => ({ provider: provider(state.signedIn ? opts.backend ?? "claude-cli" : "anthropic", state.signedIn), model: "m" }),
@@ -42,7 +42,7 @@ describe("preflightTurn", () => {
     const { deps, refresh } = cliGate({ backend, signedIn: false, refreshSignsIn: false });
     const result = await preflightTurn(deps);
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ ok: false, notice: "Claude Code is not signed in — run `claude auth login`, or add an API key in Companion settings." });
+    expect(result).toEqual({ ok: false, notice: "Claude Code is not signed in. Run `claude auth login` in a terminal. You can also add an API key in Companion settings." });
   });
 
   it("blocks with the desktop-only notice when sign-in is unavailable, never refreshing", async () => {
@@ -71,7 +71,7 @@ describe("preflightTurn", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(result).toEqual({
       ok: false,
-      notice: "Claude Code is not signed in — run `claude auth login`, or add an API key in Companion settings.",
+      notice: "Claude Code is not signed in. Run `claude auth login` in a terminal. You can also add an API key in Companion settings.",
     });
   });
 

@@ -88,6 +88,21 @@ export function codexConfig(info: BridgeInfo): string {
   return `[mcp_servers.obsidian-vault]\nurl = "${bridgeUrl(info.port)}"\n${auth}`;
 }
 
+/** An opencode.json fragment; OpenCode reads environment variables as `{env:NAME}`. */
+export function opencodeConfig(info: BridgeInfo): string {
+  const token = requireToken(info.token);
+  const bearer = token === mcpTokenEnvRef() ? `{env:${MCP_TOKEN_ENV}}` : token;
+  const server = { type: "remote", url: bridgeUrl(info.port), oauth: false, headers: { Authorization: `Bearer ${bearer}` } };
+  return JSON.stringify({ mcp: { servers: { "obsidian-vault": server } } }, null, 2);
+}
+
+/** A Gemini CLI settings.json fragment; `httpUrl` selects the streamable HTTP transport. */
+export function geminiConfig(info: BridgeInfo): string {
+  const token = requireToken(info.token);
+  const server = { httpUrl: bridgeUrl(info.port), headers: { Authorization: `Bearer ${token}` } };
+  return JSON.stringify({ mcpServers: { "obsidian-vault": server } }, null, 2);
+}
+
 /** A claude_desktop_config.json fragment (uses mcp-remote to bridge HTTP→stdio). */
 export function claudeDesktopConfig(info: BridgeInfo): string {
   const token = requireToken(info.token);

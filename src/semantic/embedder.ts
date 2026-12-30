@@ -7,7 +7,7 @@ import { builtinModelById, builtinIndexKey } from "./transformers/model";
 export type EmbeddingEngine = "builtin" | "ollama" | "custom";
 
 export interface Embedder {
-  /** Index key. Ollama: the raw model name (legacy-compatible). Builtin:
+  /** Index key. Ollama: the raw model name. Builtin:
    *  "builtin:<model>". Custom endpoint: "custom:<model>". */
   id: string;
   embed(texts: string[]): Promise<number[][]>;
@@ -18,20 +18,6 @@ export function embedderId(engine: EmbeddingEngine, ollamaModel: string, builtin
   if (engine === "builtin") return builtinIndexKey(builtinModelById(builtinModel));
   if (engine === "custom") return `custom:${(customModel ?? "").trim() || "default"}`;
   return ollamaModel;
-}
-
-/**
- * Settings migration for the engine key: a user whose persisted settings have
- * semantic search enabled but no `embeddingEngine` predates the engine choice —
- * they are definitionally a working Ollama user, so keep them on Ollama instead
- * of silently repointing their index at the builtin engine. Returns the engine
- * to force, or undefined to let stored/default values apply.
- */
-export function migrateEmbeddingEngine(
-  persisted: Partial<{ embeddingEngine: EmbeddingEngine; semanticEnabled: boolean }> | null | undefined,
-): EmbeddingEngine | undefined {
-  if (!persisted || "embeddingEngine" in persisted) return undefined;
-  return persisted.semanticEnabled === true ? "ollama" : undefined;
 }
 
 export class OllamaEmbedder implements Embedder {

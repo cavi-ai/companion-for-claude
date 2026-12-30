@@ -13,7 +13,7 @@ const CLAUDE = join(homedir(), ".local", "bin", "claude");
 const run = promisify(execFile);
 
 // This worktree's sibling checkout of the obsidian-agent submodule.
-const CLAUDE_PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "claude-plugin");
+const AGENT_PLUGIN_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "agent-plugin");
 const TOKEN = "cbl9f3a1e7d2c4b6a8f0e1d2c3b4a5f69";
 
 async function claudeSignedIn(): Promise<boolean> {
@@ -86,7 +86,7 @@ test.describe("obsidian-agent connection-finder over Companion's bridge, live", 
 
       const args = [
         "-p", prompt,
-        "--plugin-dir", CLAUDE_PLUGIN_DIR,
+        "--plugin-dir", AGENT_PLUGIN_DIR,
         "--strict-mcp-config",
         "--mcp-config", mcpConfig,
         "--setting-sources", "",

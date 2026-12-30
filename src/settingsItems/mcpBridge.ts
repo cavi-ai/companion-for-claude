@@ -2,7 +2,8 @@
 
 import type { SettingGroupItem } from "obsidian";
 import type ClaudeCompanionPlugin from "../main";
-import { generateToken, bridgeUrl, claudeCodeCommand, claudeDesktopConfig, antigravityCommand, codexConfig, maskToken, resolveMcpToken, mcpTokenEnvRef, MCP_TOKEN_ENV } from "../mcp/clientConfig";
+import { snippetHosts } from "../integrations/hosts";
+import { generateToken, bridgeUrl, maskToken, resolveMcpToken, mcpTokenEnvRef, MCP_TOKEN_ENV } from "../mcp/clientConfig";
 import { regenerateMcpToken, setCredential, setMcpEnabled } from "./actions";
 
 export interface McpBridgeItemsContext {
@@ -105,7 +106,7 @@ export function mcpItems(ctx: McpBridgeItemsContext): SettingGroupItem[] {
     },
     {
       name: "Connection snippets",
-      aliases: ["claude desktop", "claude code", "config"],
+      aliases: ["claude desktop", "claude code", "opencode", "gemini", "config"],
       visible: () => s.mcpEnabled,
       render: (setting) => {
         const r = resolved();
@@ -124,11 +125,9 @@ export function mcpItems(ctx: McpBridgeItemsContext): SettingGroupItem[] {
         const detail = setting.settingEl.querySelector<HTMLElement>(".cc-setting-snippets")
           ?? setting.settingEl.createDiv({ cls: "cc-setting-detail cc-setting-snippets" });
         detail.empty();
-        codeBlock(detail, "Claude Code", claudeCodeCommand(display), claudeCodeCommand(copyInfo));
-        codeBlock(detail, "Claude Desktop", claudeDesktopConfig(display), claudeDesktopConfig(copyInfo));
-        codeBlock(detail, "Antigravity", antigravityCommand(display), antigravityCommand(copyInfo));
-        codeBlock(detail, "Codex", codexConfig(display), codexConfig(copyInfo),
-          "Paste into ~/.codex/config.toml. Replace any existing obsidian-vault entry.");
+        for (const { label, snippet } of snippetHosts()) {
+          codeBlock(detail, label, snippet.build(display), snippet.build(copyInfo), snippet.instructions);
+        }
       },
     },
   ];

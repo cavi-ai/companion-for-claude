@@ -1,7 +1,7 @@
 // HTTP client for the rig's control API, plus state.json plumbing. Shared by
 // the CLI (start/stop/status/reload) and the Playwright `rig` fixture.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,7 +34,7 @@ export function rigRootsFromPs(ps: string): string[] {
   });
   return [...new Set(roots)];
 }
-export const DAEMON_PATH = join(dirname(fileURLToPath(import.meta.url)), "daemon.ts");
+const DAEMON_PATH = join(dirname(fileURLToPath(import.meta.url)), "daemon.ts");
 
 export async function readState(): Promise<RigState | null> {
   return readFile(STATE_PATH, "utf8").then((raw) => JSON.parse(raw) as RigState).catch(() => null);
@@ -56,6 +56,13 @@ export async function liveState(): Promise<RigState | null> {
     if (state && await isPidAlive(state.pid)) return state;
   }
   return null;
+}
+
+/** Throws unless the live rig still runs the Obsidian process a run connected to. */
+export async function assertSameObsidian(processId: number): Promise<void> {
+  const state = await liveState();
+  const current = state && await isPidAlive(state.obsidianPid) ? state.obsidianPid : null;
+  if (current !== processId) throw new Error(`The rig's Obsidian process changed during the run: connected to ${processId}, now ${current ?? "none"}.`);
 }
 
 export class ControlClient {
@@ -93,4 +100,19 @@ export async function waitForHealth(state: RigState, timeoutMs = 30_000): Promis
     if (Date.now() > deadline) throw new Error("rig control API did not become healthy");
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
+}
+
+export async function startRig(): Promise<RigState> {
+  const child = spawn(process.execPath, [DAEMON_PATH], { cwd: PLUGIN_ROOT, detached: true, stdio: "ignore" });
+  child.unref();
+  const deadline = Date.now() + 60_000;
+  let state = await readState();
+  while (!state && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    state = await readState();
+  }
+  if (!state) throw new Error("rig did not write state.json within 60s");
+  await waitForHealth(state);
+  console.log(`rig started: obsidian pid ${state.obsidianPid}, control :${state.controlPort}, cdp :${state.cdpPort}`);
+  return state;
 }

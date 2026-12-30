@@ -16,6 +16,8 @@ describe("capturedTextFromBody", () => {
   it("returns null for missing or malformed blocks", () => {
     expect(capturedTextFromBody("no block here")).toBeNull();
     expect(capturedTextFromBody("<!-- cavi:capture version=1 chars=999 -->\nshort")).toBeNull();
+    expect(capturedTextFromBody("<!-- cavi:capture version=1 chars=5 -->\nhello")).toBeNull();
+    expect(capturedTextFromBody("```md\n<!-- cavi:capture version=1 chars=5 -->\nhello\n<!-- cavi:capture:end -->\n```")).toBeNull();
   });
 });
 

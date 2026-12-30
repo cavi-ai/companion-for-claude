@@ -1,3 +1,5 @@
+import { fencedLines } from "../markdown/fences";
+import { evidenceBody } from "./interpretation";
 import {
   RESEARCH_TYPE_NAMES,
   REVIEW_STATES,
@@ -95,6 +97,10 @@ function httpUrl(input: ResearchNoteInput, issues: ParseIssue[], key: string): s
 }
 
 function wikilink(input: ResearchNoteInput, issues: ParseIssue[], key: string, required = false): string | undefined {
+  if (Array.isArray(input.frontmatter?.[key])) {
+    issue(input, issues, "invalid-value", `${key} requires one quoted wikilink string containing the exact note path. Lists are invalid.`);
+    return undefined;
+  }
   const value = scalar(input, issues, key, required);
   if (value === undefined) return undefined;
   const match = value.match(/^\[\[([^\]|]+?)(?:\|[^\]]+)?\]\]$/);
@@ -129,56 +135,28 @@ function locatorValue(input: ResearchNoteInput, issues: ParseIssue[]): string | 
   return undefined;
 }
 
-function excerptFromBody(body: string): string {
-  return body
-    .split("\n")
-    .filter((line) => /^> ?/.test(line))
-    .map((line) => line.replace(/^> ?/, ""))
-    .join("\n")
-    .trim();
-}
+export function readCapturedContent(body: string): { content?: string; error?: string } | undefined {
+  if (!body.includes("<!-- cavi:capture")) return undefined;
+  const lines = body.split("\n");
+  const fenced = fencedLines(lines);
+  const marker = lines.findIndex((line, index) => !fenced[index] && /^<!-- cavi:capture(?=[ \t]|:end[ \t]|$)/.test(line));
+  if (marker === -1) return undefined;
 
-function interpretationFromBody(body: string): string | undefined {
-  const match = body.match(/(?:^|\n)Interpretation:\s*([^\n]+(?:\n(?!\s*#)[^\n]+)*)/i);
-  return match?.[1]?.trim() || undefined;
-}
-
-function capturedContentFromBody(input: ResearchNoteInput, issues: ParseIssue[]): string | undefined {
-  if (input.body.includes("<!-- cavi:capture version=")) {
-    const match = /<!-- cavi:capture version=([^\s]+) chars=([^\s]+) -->\n/.exec(input.body);
-    if (!match) {
-      issue(input, issues, "invalid-value", "Malformed length-addressed captured content header");
-      return undefined;
-    }
-    if (match[1] !== "1") {
-      issue(input, issues, "invalid-value", "Unsupported captured content encoding version");
-      return undefined;
-    }
-    const rawLength = match[2] ?? "";
-    if (!/^\d+$/.test(rawLength)) {
-      issue(input, issues, "invalid-value", "Malformed length-addressed captured content length");
-      return undefined;
-    }
-    const length = Number(rawLength);
-    if (!Number.isSafeInteger(length)) {
-      issue(input, issues, "invalid-value", "Malformed length-addressed captured content length");
-      return undefined;
-    }
-    const start = match.index + match[0].length;
-    const end = start + length;
-    const delimiter = "\n<!-- cavi:capture:end -->";
-    if (end > input.body.length || input.body.slice(end, end + delimiter.length) !== delimiter) {
-      issue(input, issues, "invalid-value", "Malformed length-addressed captured content payload or delimiter");
-      return undefined;
-    }
-    return input.body.slice(start, end);
+  const match = /^<!-- cavi:capture version=([^\s]+) chars=([^\s]+) -->$/.exec(lines[marker]!);
+  if (!match) return { error: "Malformed length-addressed captured content header" };
+  if (match[1] !== "1") return { error: "Unsupported captured content encoding version" };
+  const rawLength = match[2] ?? "";
+  const length = Number(rawLength);
+  if (!/^\d+$/.test(rawLength) || !Number.isSafeInteger(length)) {
+    return { error: "Malformed length-addressed captured content length" };
   }
-  if (input.body.includes("<!-- cavi:capture:start -->")) {
-    issue(input, issues, "invalid-value", "Legacy unencoded captured content is ambiguous and untrusted; re-import the source");
-  } else if (input.body.includes("<!-- cavi:capture encoding=")) {
-    issue(input, issues, "invalid-value", "Legacy encoded captured content is untrusted; re-import the source");
+  const start = lines.slice(0, marker + 1).join("\n").length + 1;
+  const end = start + length;
+  const delimiter = "\n<!-- cavi:capture:end -->";
+  if (end > body.length || body.slice(end, end + delimiter.length) !== delimiter) {
+    return { error: "Malformed length-addressed captured content payload or delimiter" };
   }
-  return undefined;
+  return { content: body.slice(start, end) };
 }
 
 function parseTypedRecord(type: ResearchTypeName, input: ResearchNoteInput, issues: ParseIssue[]): ParseResearchResult {
@@ -203,7 +181,9 @@ function parseTypedRecord(type: ResearchTypeName, input: ResearchNoteInput, issu
     const url = scalar(input, issues, "url");
     const asset = wikilink(input, issues, "asset");
     const contentFingerprint = scalar(input, issues, "content_fingerprint");
-    const capturedContent = capturedContentFromBody(input, issues);
+    const capture = readCapturedContent(input.body);
+    if (capture?.error) issue(input, issues, "invalid-value", capture.error);
+    const capturedContent = capture?.content;
     const doi = scalar(input, issues, "doi");
     const arxivId = scalar(input, issues, "arxiv_id");
     const zoteroKey = scalar(input, issues, "zotero_key");
@@ -219,14 +199,13 @@ function parseTypedRecord(type: ResearchTypeName, input: ResearchNoteInput, issu
   if (type === "evidence") {
     const source = wikilink(input, issues, "source", true);
     const sourceFingerprint = scalar(input, issues, "source_fingerprint");
-    const excerpt = excerptFromBody(input.body);
+    const { excerpt, interpretation } = evidenceBody(input.body);
     if (!excerpt) issue(input, issues, "missing-field", "Missing required evidence excerpt");
     const reviewState = recoveredOneOf(input, issues, "review_state", REVIEW_STATES, "proposed");
     const locatorKind = oneOf(input, issues, "locator_kind", ["page", "section", "paragraph", "timestamp", "quote"] as const, false);
     const parsedLocatorValue = locatorValue(input, issues);
     if (!locatorKind || !parsedLocatorValue) issue(input, issues, "missing-locator", "Evidence should identify both locator_kind and locator_value");
     if (!source || !excerpt) return { issues };
-    const interpretation = interpretationFromBody(input.body);
     const model = scalar(input, issues, "model");
     return { record: { path: input.path, title, type, project, source, ...(sourceFingerprint ? { sourceFingerprint } : {}), ...(locatorKind ? { locatorKind } : {}), ...(parsedLocatorValue ? { locatorValue: parsedLocatorValue } : {}), excerpt, ...(interpretation ? { interpretation } : {}), reviewState, ...(model ? { model } : {}) }, issues };
   }

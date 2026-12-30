@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityStore } from "../../src/activity/store";
 import type { StandingOrder } from "../../src/orders/order";
 import { OrdersFeature, type OrdersFeatureDeps } from "../../src/orders/ordersFeature";
-import { DEFAULT_SETTINGS } from "../../src/types";
+import { UNREPORTED } from "../../src/models/catalog";
+import type { CompletionRequest } from "../../src/providers/types";
+import { DEFAULT_SETTINGS, type PluginSettings } from "../../src/types";
 
 const pickers = vi.hoisted(() => [] as Array<{ orders: StandingOrder[]; onPick: (order: StandingOrder) => void }>);
 vi.mock("../../src/view/OrderPicker", () => ({
@@ -29,7 +31,7 @@ interface Rig {
   closeCliSession: ReturnType<typeof vi.fn>;
 }
 
-function rig(over: { cli?: boolean; runnerError?: Error } = {}): Rig {
+function rig(over: { cli?: boolean; runnerError?: Error; settings?: Partial<PluginSettings>; provider?: unknown; tools?: string[] } = {}): Rig {
   const app = new App();
   app.vault.seed(ORDER_PATH, "---\nname: Follow ups\n---\nReview {note}", { frontmatter: ORDER_FM });
   app.vault.seed("Notes/Other.md", "plain");
@@ -42,16 +44,17 @@ function rig(over: { cli?: boolean; runnerError?: Error } = {}): Rig {
   const closeCliSession = vi.fn(async () => undefined);
   const deps: OrdersFeatureDeps = {
     app,
-    settings: () => DEFAULT_SETTINGS,
+    settings: () => ({ ...DEFAULT_SETTINGS, ...over.settings }),
     activity: () => new ActivityStore(),
     persist,
     router: () => ({
       chatCapabilities: () => ({ cli: over.cli ?? false, local: false }),
       chatToolCapable: async () => true,
-      chatProvider: () => ({ provider: {}, model: "model-x" }),
+      chatProvider: () => ({ provider: over.provider ?? {}, model: "model-x" }),
     }) as never,
+    modelCapabilitiesForRequest: async () => UNREPORTED,
     composeSystemPrompt: () => "system",
-    agentTools: () => ({ definitions: () => [] }) as never,
+    agentTools: () => ({ definitions: () => (over.tools ?? []).map((name) => ({ name, description: name, inputSchema: {}, annotations: { readOnlyHint: true } })) }) as never,
     cliTurnRunner: cliTurnRunner as never,
     closeCliSession,
     syncInboxBadge,
@@ -205,6 +208,45 @@ describe("OrdersFeature start", () => {
 });
 
 describe("OrdersFeature runs", () => {
+  it.each([
+    ["anthropic", []],
+    ["ollama", ["web_search", "web_fetch"]],
+  ])("with provider web tools on, a run on %s offers the client web tools %j", async (id, client) => {
+    const requests: CompletionRequest[] = [];
+    const provider = { id, stream: async (request: CompletionRequest) => { requests.push(request); } };
+    const { feature } = rig({ settings: { serverWebTools: true }, provider, tools: ["note_read", "web_search", "web_fetch"] });
+    const controller = feature.standingOrders();
+    await controller.refresh();
+    await controller.runNow(ORDER_PATH);
+    expect(requests[0]!.tools?.map((tool) => tool.name).filter((name) => name.startsWith("web_"))).toEqual(client);
+    expect(requests[0]!.serverTools).toEqual(client.length ? undefined : ["web_search", "web_fetch"]);
+  });
+
+  it("hands only the enabled web tool to the provider", async () => {
+    const requests: CompletionRequest[] = [];
+    const provider = { id: "anthropic", stream: async (request: CompletionRequest) => { requests.push(request); } };
+    const { feature } = rig({ settings: { serverWebTools: true }, provider, tools: ["note_read", "web_fetch"] });
+    const controller = feature.standingOrders();
+    await controller.refresh();
+    await controller.runNow(ORDER_PATH);
+    expect(requests[0]!.serverTools).toEqual(["web_fetch"]);
+  });
+
+  it("keeps client search when the model reports server search unsupported", async () => {
+    const requests: CompletionRequest[] = [];
+    const provider = { id: "anthropic", stream: async (request: CompletionRequest) => { requests.push(request); } };
+    const { feature, deps } = rig({ settings: { serverWebTools: true }, provider, tools: ["web_search", "web_fetch"] });
+    const capabilities = { ...UNREPORTED, serverWebSearch: false };
+    deps.modelCapabilitiesForRequest = vi.fn().mockResolvedValue(capabilities);
+    const controller = feature.standingOrders();
+    await controller.refresh();
+    await controller.runNow(ORDER_PATH);
+    expect(deps.modelCapabilitiesForRequest).toHaveBeenCalledExactlyOnceWith("model-x");
+    expect(requests[0]!.modelCapabilities).toBe(capabilities);
+    expect(requests[0]!.tools?.map(({ name }) => name)).toContain("web_search");
+    expect(requests[0]!.serverTools).toEqual(["web_fetch"]);
+  });
+
   it("runs a CLI turn under propose-only access and always closes its session", async () => {
     const { feature, cliTurnRunner, closeCliSession } = rig({ cli: true, runnerError: new Error("boom") });
     const controller = feature.standingOrders();

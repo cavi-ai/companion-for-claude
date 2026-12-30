@@ -1,8 +1,5 @@
+import { sessionHosts } from "../integrations/hosts";
 import type { PluginSettings } from "../types";
-
-export function capitalize(s: string): string {
-  return s.length > 0 ? s[0]!.toUpperCase() + s.slice(1) : s;
-}
 
 /** Text controls hand back a string; anything else is an empty field. */
 function asText(v: unknown): string {
@@ -44,7 +41,7 @@ function tagList(key: "artifactBaseTags" | "chatBaseTags" | "sourceBaseTags"): v
 }
 
 for (const key of [
-  "apiKey", "oauthToken", "baseUrl", "customModel", "ollamaUtilityModel", "classifierModel", "openaiCompatHost", "openaiCompatKey",
+  "apiKey", "oauthToken", "baseUrl", "customModel", "claudeCodeModel", "ollamaModel", "embeddingModel", "ollamaUtilityModel", "classifierModel", "openaiCompatHost", "openaiCompatKey",
   "openAlexContactEmail", "zoteroUserId", "zoteroApiKey", "braveSearchApiKey", "cloudRoutineFireUrl",
   "cloudRoutineToken", "cloudReplyRepo", "cloudReplyToken", "mcpToken", "publishGithubToken", "publishApiBase",
 ] as const) trimmed(key);
@@ -53,11 +50,16 @@ for (const [key, fallback] of [
   ["artifactFolder", "Claude/Artifacts"], ["chatFolder", "Claude/Chats"], ["planFolder", "Claude/Plans"],
   ["templatesFolder", "Claude/Templates"], ["memoryFolder", "Claude/Sessions"], ["sourceInboxFolder", "Clippings"],
   ["clipOrganizedFolder", "Library"], ["ontologyFolder", "Ontology"], ["cloudReplyBranch", "main"],
-  ["cloudReplyFolder", "Claude/Replies"], ["mcpWriteFolder", "Claude/Inbox"], ["ollamaHost", "http://localhost:11434"],
-  ["ollamaModel", "llama3.1"], ["embeddingModel", "nomic-embed-text"],
-] as const) trimmedOr(key, fallback);
+  ["cloudReplyFolder", "Claude/Replies"], ["mcpWriteFolder", "Claude/Inbox"], ["ollamaHost", "http://localhost:11434"],] as const) trimmedOr(key, fallback);
 
 for (const key of ["artifactBaseTags", "chatBaseTags", "sourceBaseTags"] as const) tagList(key);
+
+for (const { id } of sessionHosts()) {
+  CODECS[`memorySessionHosts.${id}`] = {
+    read: (s) => s.memorySessionHosts[id] === true,
+    write: (s, v) => { s.memorySessionHosts = { ...s.memorySessionHosts, [id]: v === true }; },
+  };
+}
 
 for (const key of ["activeNote", "selection", "linkedNotes", "searchVault"] as const) {
   CODECS[`context.${key}`] = {

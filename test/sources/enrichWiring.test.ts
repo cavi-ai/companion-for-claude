@@ -17,7 +17,9 @@ import { InboxView, INBOX_VIEW_TYPE } from "../../src/view/InboxView";
 import { summarizeAndTag } from "../../src/indexing/autoTagger";
 import { OrganizeReviewModal } from "../../src/view/OrganizeReviewModal";
 import { SourceEnrichmentController } from "../../src/sources/controller";
+import * as youtube from "../../src/living/youtube";
 import { optimizeFeature } from "../fakes/view";
+import { CHOSEN_MODEL } from "../fakes/modelCatalogs";
 
 interface PrivateEnrich {
   triageClippings(): Promise<void>;
@@ -139,6 +141,119 @@ afterEach(() => {
 });
 
 describe("source enrichment wiring", () => {
+  it.each([
+    "https://www.youtube.com/watch?v=abc123XYZ00&list=playlist#details",
+    "https://youtu.be/abc123XYZ00?si=share-code",
+  ])("sends only the video ID in the caption request from %s", async (url) => {
+    const fetchHtml = vi.fn(async () => "");
+    await youtube.fetchVideoTranscript(url, {
+      fetchHtml,
+      parseHtml: () => { throw new Error("No HTML to parse"); },
+      fetch: vi.fn(),
+    });
+    expect(fetchHtml).toHaveBeenCalledExactlyOnceWith("https://www.youtube.com/watch?v=abc123XYZ00");
+  });
+
+  it("keeps automatic YouTube requests separate from utility model approval", async () => {
+    vi.stubGlobal("DOMParser", class {});
+    const { app, plugin, router } = mobilePlugin();
+    const captions = vi.spyOn(youtube, "fetchVideoTranscript").mockResolvedValue({
+      segments: [{ start: 0, text: "Tides." }, { start: 30, text: "Waves." }], chapters: [],
+    });
+    const content = "---\ntype: video\nsource: https://youtu.be/abc123XYZ00\ntitle: Tide Talk\nchannel: Ocean Lab\n---\nOcean Lab talk.";
+    vi.spyOn(router, "completeResolved").mockImplementation(async (selected, request) => ({
+      provider: selected.provider,
+      text: request.user.includes("<transcript>")
+        ? JSON.stringify({ summary: "Tides and waves.", chapters: [{ start: "0:00", title: "Tides" }] })
+        : JSON.stringify({ summary: "Ocean Lab talk." }),
+    }));
+    try {
+      const controller = enrichmentController(plugin);
+      const enrich = async (name: string, body = content) => {
+        const file = app.vault.seed(`Clippings/${name}.md`, body);
+        expect(await controller.enrichFile(file, false, "automatic")).toEqual({ status: "enriched" });
+        return app.vault.read(file);
+      };
+      expect(await enrich("Basic")).toContain("summary: Ocean Lab talk.");
+      expect(await enrich("Embedded", content + "\n**0:00** · Tides.\n**0:30** · Waves.")).toContain("transcript_summary: Tides and waves.");
+      expect(captions).not.toHaveBeenCalled();
+      plugin.settings.sourceFetchYoutubeCaptions = true;
+      expect(await enrich("Approved")).toContain("transcript_summary: Tides and waves.");
+      plugin.settings.sourceFetchYoutubeCaptions = false;
+      expect(await enrich("Revoked")).not.toContain("transcript_summary:");
+      expect(captions).toHaveBeenCalledTimes(1);
+    } finally {
+      plugin.onunload();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["next section", "repair", "final write"])("stops a living chapter map at unload before the %s", async (step) => {
+    const { app, plugin, router } = mobilePlugin({ utilityBackend: "claude" });
+    const first = step === "next section" ? "Tides. ".repeat(3500) : "Tides.";
+    const original = `---\ntype: video\n---\n**0:00** · ${first}\n**0:30** · Waves.`;
+    const file = app.vault.seed("Sources/Tide Talk.md", original, { frontmatter: { type: "video" } });
+    const reply = JSON.stringify({ summary: "Tides and waves.", chapters: [{ start: "0:00", title: "Tides" }] });
+    const complete = vi.spyOn(router.anthropic, "complete").mockResolvedValue(reply).mockImplementationOnce(async () => {
+      plugin.onunload();
+      plugin.utilityRouting().start();
+      return step === "repair" ? "invalid" : reply;
+    });
+
+    await plugin.livingSources().open(file);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(await app.vault.read(file)).toBe(original);
+    expect(app.vault.getMarkdownFiles().some((f) => f.path.includes("Living views/"))).toBe(false);
+  });
+
+  it.each([true, false])("respects auto-enrichment (%s) for a queued YouTube clip", async (enabled) => {
+    vi.useFakeTimers();
+    const app = new App();
+    const content = [
+      "---",
+      "type: video",
+      "source: https://youtu.be/abc123XYZ00",
+      "title: Tide Talk",
+      "channel: Ocean Lab",
+      "---",
+      "A talk from Ocean Lab.",
+    ].join("\n");
+    const file = app.vault.seed("Clippings/Tide Talk.md", content);
+    const settings = { ...DEFAULT_SETTINGS, sourceEnrichOnCreate: enabled, sourceCaptureConsent: "allow" as const };
+    const complete = vi.fn(async (_selection: unknown, request: Record<string, unknown>) => ({
+      text: typeof request.user === "string" && request.user.includes("0:30 Wind drives waves.")
+        ? JSON.stringify({
+            summary: "How wind drives waves.",
+            chapters: [{ start: "0:00", title: "Wind" }],
+            key_moments: [{ time: "0:30", moment: "Wind drives waves." }],
+          })
+        : "{}",
+    }));
+    const controller = controllerHarness(complete, {
+      settings: () => settings,
+      enrichApp: app,
+      vault: { cachedRead: () => app.vault.cachedRead(file) },
+      router: () => ({ utilitySelection: async () => selection(), completeResolved: complete }),
+      fetchTranscript: async () => ({
+        segments: [{ start: 0, text: "Welcome to the talk." }, { start: 30, text: "Wind drives waves." }],
+        chapters: [],
+      }),
+    });
+    try {
+      controller.queueEnrich(file);
+      await vi.advanceTimersByTimeAsync(1600);
+      const saved = await app.vault.cachedRead(file);
+      if (enabled) {
+        expect(saved).toContain("transcript_summary: How wind drives waves.");
+        expect(saved).toContain("0:30 — Wind drives waves.");
+      } else {
+        expect(saved).toBe(content);
+      }
+    } finally {
+      controller.destroy();
+    }
+  });
+
   it("routes extraction through JSON mode with thinking disabled and a larger budget", async () => {
     // Regression: enrichment sent free-form 1024-token completions, so a
     // thinking utility model exhausted the budget on hidden reasoning and
@@ -166,7 +281,7 @@ describe("source enrichment wiring", () => {
   it("uses one approved Claude selection for both completion and enrichedBy without changing settings", async () => {
     Platform.isMobile = true;
     Platform.isDesktop = false;
-    const { plugin, router } = mobilePlugin();
+    const { plugin, router } = mobilePlugin({ model: CHOSEN_MODEL });
     const complete = vi.spyOn(router, "completeResolved").mockResolvedValue({ text: "{}", provider: router.anthropic });
     const opened = vi.spyOn(ChoiceModal.prototype, "open");
 
@@ -178,7 +293,7 @@ describe("source enrichment wiring", () => {
 
     expect(deps.enrichedBy).toBe("claude");
     expect(complete).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: router.anthropic, model: DEFAULT_SETTINGS.model }),
+      expect.objectContaining({ provider: router.anthropic, model: CHOSEN_MODEL }),
       { system: "sys", user: "private note" },
     );
     expect(plugin.settings.utilityBackend).toBe("ollama");
@@ -658,6 +773,33 @@ describe("source enrichment wiring", () => {
     expect(file.path).toBe("Clippings/private.md");
     expect(second.path).toBe("Clippings/second.md");
     expect(getNoticeMessages().at(-1)).toMatch(/^Organizing stopped — extraction failed/);
+  });
+
+  it("protects research records and personal or edited triage notes across reruns", async () => {
+    const { app, file, plugin, router } = mobilePlugin();
+    await app.vault.modify(file, "---\nsource_enriched: true\n---\nA clipping.");
+    const personal = app.vault.seed("Clippings/Triage.md", "Personal notes");
+    const record = "---\ntype: research-question\n---\nSensitive question";
+    const question = app.vault.seed("Clippings/Questions/Survey.md", record);
+    const utility = vi.spyOn(router.ollama, "complete");
+    const chat = vi.spyOn(router.anthropic, "complete").mockResolvedValue(
+      JSON.stringify({ groups: [{ theme: "Tides", paths: [file.path, question.path] }] }),
+    );
+    const run = () => (plugin as unknown as PrivateEnrich).triageClippings();
+    expect((await plugin.enrichment().runEnrich(question, false)).status).toBe("skipped");
+    await run();
+    expect(await app.vault.read(personal)).toBe("Personal notes");
+    const output = app.vault.getMarkdownFiles().find(f => f.path === "Clippings/Triage 2.md")!;
+    expect(await app.vault.read(output)).toContain("Tides");
+    await run();
+    expect(app.vault.getAbstractFileByPath("Clippings/Triage 3.md")).toBeNull();
+    await app.vault.modify(output, (await app.vault.read(output)) + "Keep me.");
+    await run();
+    expect(await app.vault.read(output)).toContain("Keep me.");
+    expect(app.vault.getAbstractFileByPath("Clippings/Triage 3.md")).not.toBeNull();
+    expect(await app.vault.read(question)).toBe(record);
+    expect(utility).not.toHaveBeenCalled();
+    expect(JSON.stringify(chat.mock.calls)).not.toContain("Sensitive question");
   });
 
   it("aborts triage on denied enrichment before excerpts reach the chat provider or a board is written", async () => {

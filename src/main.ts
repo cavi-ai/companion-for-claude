@@ -1,6 +1,5 @@
 import { CompanionNotice as Notice } from "./notice";
 import { ConnectionController } from "./providers/connection";
-import { registerNativeResultImport } from "./native/controller";
 import { NativeCaptureProfile } from "./sources/nativeCaptureProfile";
 import { registerDeviceGpuCheck } from "./device/controller";
 import { DeviceChatClient } from "./device/client";
@@ -11,10 +10,12 @@ import { ChatView, CHAT_VIEW_TYPE } from "./view/ChatView";
 import { MemoryView, MEMORY_VIEW_TYPE } from "./view/MemoryView";
 import { InboxView, INBOX_VIEW_TYPE } from "./view/InboxView";
 import { SystemView, SYSTEM_VIEW_TYPE } from "./view/SystemView";
+import { buildBatchRuns } from "./composition/batches";
 import { buildChat, type ChatCluster } from "./composition/chat";
 import { buildCommandActions } from "./composition/commands";
-import { buildClaudeModels } from "./composition/models";
-import type { ClaudeModelRegistry } from "./claude/modelRegistry";
+import { buildModelCatalogs, buildModelPrices } from "./composition/models";
+import type { ModelCatalogs } from "./models/catalog";
+import type { PriceCatalog } from "./models/prices";
 import {
   buildCliChat,
   buildClipperSetup,
@@ -67,7 +68,6 @@ import { ExternalMcpManager } from "./mcp/externalManager";
 import { readMcpToken } from "./secrets/externalMcp";
 import { externalAnthropicTools } from "./mcp/external";
 import type { AnthropicToolDef } from "./providers/types";
-import type { ToolRunKind } from "./agent/toolAccess";
 import { parseTemplateNote, TEMPLATE_SCAFFOLD, type PromptTemplate } from "./templates/promptTemplates";
 import type { OrdersController } from "./orders/controller";
 import type { OrdersFeature } from "./orders/ordersFeature";
@@ -79,10 +79,11 @@ import { stripFrontmatter } from "./markdown/frontmatter";
 import type { BridgeSetupInput } from "./integrations/desktopRuntime";
 import type { ConnectionVault } from "./integrations/desktopExtension";
 import type { AgentTurnRunner } from "./agent/loop";
-import type { CliChatFeature } from "./cli/chatFeature";
-import type { InteractiveToolDeps } from "./cli/bridgeTools";
+import type { CliChatFeature, CliTurnRunnerOptions } from "./cli/chatFeature";
 import type { CliRuntime } from "./cli/runtime";
 import { CliProvider } from "./providers/cliProvider";
+import { acpBackendFor } from "./cli/backends/acp";
+import { isRecord } from "./records";
 import { agyBackend } from "./cli/backends/agy";
 import { claudeBackend } from "./cli/backends/claude";
 import { codexBackend } from "./cli/backends/codex";
@@ -94,9 +95,9 @@ import type { OptimizeFeature } from "./optimize/feature";
 import { normalizeOptimizeState, type OptimizeState } from "./optimize/state";
 import { loadedOntology } from "./optimize/vaultGlue";
 import type { SemanticController } from "./semantic/controller";
-import { isNamespacedData, resolveSettings } from "./settingsLoad";
+import { resolveSettings } from "./settingsLoad";
 import { createSecretStore, hydrate, stripVerifiedSecrets, syncSecrets, type SecretField, type SecretStore } from "./secrets/store";
-import { migrateSecrets, migrationNotice } from "./secrets/migrate";
+import { movedNotice, moveToStore } from "./secrets/fileHeld";
 import {
   type Conversation,
   type ConversationState,
@@ -111,10 +112,12 @@ import { OntologyRegistry } from "./ontology/registry";
 import { captureWebSource } from "./research/webCapture";
 import { requestUrlCaptureIo } from "./web/requestFetch";
 import type { WebCapture } from "./context/webCapture";
+import { releaseKeywordIndex } from "./context/hybridSearch";
 import { ActivityStore } from "./activity/store";
 import { EnrichDiagnostics } from "./sources/enrichDiagnostics";
 import type { DesktopIntegrationRuntime } from "./integrations/desktopCoordinator";
 import type { NoteFlows } from "./enrich/noteFlows";
+import type { BatchRuns } from "./providers/batchRuns";
 import type { WorkspaceViews } from "./view/workspaceViews";
 import type { CompanionShell } from "./view/companionShell";
 import type { DesktopPlatform } from "./integrations/desktop";
@@ -130,7 +133,10 @@ interface PersistedData {
   orderEditQueue?: unknown;
   published?: unknown;
   optimize?: unknown;
+  utilityBatches?: unknown;
 }
+
+const ACP_AGENT_STORAGE_KEY = "claude-companion-acp-agent";
 
 export default class ClaudeCompanionPlugin extends Plugin {
   override settings: PluginSettings = DEFAULT_SETTINGS;
@@ -224,6 +230,8 @@ export default class ClaudeCompanionPlugin extends Plugin {
   private _codexProvider: CliProvider | null = null;
   private _opencodeProvider: CliProvider | null = null;
   private _agyProvider: CliProvider | null = null;
+  private _acpProvider: CliProvider | null = null;
+  private acpAgent: { command: string; sessionScope: string } | null = null;
   private _cliRuntime: CliRuntime | null | undefined;
   private _cliChat?: CliChatFeature;
   private cliChat(): CliChatFeature {
@@ -276,10 +284,15 @@ export default class ClaudeCompanionPlugin extends Plugin {
   clipperSetup(): ClipperFeature {
     return (this._clipperSetup ??= buildClipperSetup(this));
   }
-  private _claudeModels?: ClaudeModelRegistry;
-  /** Claude model list for pickers: curated, extended from the Models API when a direct credential is set. */
-  claudeModels(): ClaudeModelRegistry {
-    return (this._claudeModels ??= buildClaudeModels(this));
+  private _modelCatalogs?: ModelCatalogs;
+  /** The model catalog of each backend: picker choices, and the limits and request fields the provider reported for each model. */
+  modelCatalogs(): ModelCatalogs {
+    return (this._modelCatalogs ??= buildModelCatalogs(this));
+  }
+  private _modelPrices?: PriceCatalog;
+  /** Prices behind the session cost estimate. */
+  modelPrices(): PriceCatalog {
+    return (this._modelPrices ??= buildModelPrices(this));
   }
   private _connection?: ConnectionController;
   connection(): ConnectionController {
@@ -293,6 +306,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
         if (backend === "codex-cli") return this.router().codexCli.test();
         if (backend === "opencode-cli") return this.router().opencodeCli.test();
         if (backend === "agy-cli") return this.router().agyCli.test();
+        if (backend === "acp-cli") return this.router().acpCli.test();
         return new ProviderRouter(candidate).resolve("chat").provider.test();
       },
     }));
@@ -306,6 +320,11 @@ export default class ClaudeCompanionPlugin extends Plugin {
   /** Link suggestions, "Tidy with Claude", and frontmatter suggestions. */
   noteFlows(): NoteFlows {
     return (this._noteFlows ??= buildNoteFlows(this));
+  }
+  private _batchRuns?: BatchRuns;
+  /** Utility work submitted in batches, and the persisted ids its results are collected with. */
+  batchRuns(): BatchRuns {
+    return (this._batchRuns ??= buildBatchRuns(this));
   }
   private _views?: WorkspaceViews;
   /** Workspace leaves, the active-note card, workflows, and the Source inbox badge. */
@@ -380,6 +399,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
     };
     this.register(this.onSettingsChanged(publishCaptureProfile));
     this.register(() => nativeCapture.dispose());
+    this.register(() => releaseKeywordIndex(this.app));
     this.app.workspace.onLayoutReady(publishCaptureProfile);
 
     this.registerViews();
@@ -409,7 +429,6 @@ export default class ClaudeCompanionPlugin extends Plugin {
 
     this.registerContextMenus();
     for (const command of companionCommands(this.commandActions())) this.addCommand(command);
-    registerNativeResultImport(this);
     registerDeviceGpuCheck(this);
     this.addCommand({
       id: "set-chat-project",
@@ -498,6 +517,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
 
     registerVaultListeners(this, { build: () => this.build() });
     this.orders().start();
+    void this.batchRuns().resume().catch((error: unknown) => console.warn("[companion] batch results could not be collected", error));
   }
 
   /** Keeps the plan Build action and the last-seen note in step with the workspace. */
@@ -559,6 +579,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
 
   override onunload(): void {
     this._connection?.dispose();
+    this._batchRuns?.dispose();
     this._noteFlows?.dispose();
     this._deviceChat?.cancel();
     delete this._deviceChat;
@@ -566,7 +587,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
     this.disposables = [];
     this.settingsListeners?.clear();
     void this.closeCliSessions();
-    for (const cli of [this._cliProvider, this._codexProvider, this._opencodeProvider, this._agyProvider]) cli?.cancelAll();
+    for (const cli of [this._cliProvider, this._codexProvider, this._opencodeProvider, this._agyProvider, this._acpProvider]) cli?.cancelAll();
     this._activity?.dispose();
     this.utilityRouting().end();
     this._enrichment?.destroy();
@@ -615,7 +636,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
 
   // ---------- settings ----------
 
-  /** Obsidian's OS-encrypted secret store, or an unavailable one below 1.11.5. */
+  /** Obsidian's OS-encrypted secret store, unavailable when Obsidian does not provide it. */
   secrets(): SecretStore {
     this._secrets ??= createSecretStore(this.app);
     return this._secrets;
@@ -627,30 +648,34 @@ export default class ClaudeCompanionPlugin extends Plugin {
   }
 
   async loadSettings(): Promise<void> {
-    const raw = (await this.loadData()) as PersistedData | Partial<PluginSettings> | null;
+    await this.batchRuns().waitForSubmissions();
+    const raw = (await this.loadData()) as PersistedData | null;
     const loaded = resolveSettings(raw);
-    this.convState = isNamespacedData(raw)
-      ? fromPersisted({ conversations: raw.conversations, activeId: raw.activeConversationId })
-      : emptyState();
+    this.convState = fromPersisted({ conversations: raw?.conversations, activeId: raw?.activeConversationId });
     this.conversations().restoreTurnActivities();
-    this.build().restoreState(
-      isNamespacedData(raw) ? raw.buildRuns : undefined,
-      isNamespacedData(raw) ? raw.activeBuildRunId : null,
-    );
-    this.orders().restore(isNamespacedData(raw) ? raw.standingOrders : undefined, isNamespacedData(raw) ? raw.orderEditQueue : undefined);
-    this.publishing().restore(isNamespacedData(raw) ? raw.published : undefined);
-    this.optimizeState = normalizeOptimizeState(isNamespacedData(raw) ? raw.optimize : undefined);
+    this.build().restoreState(raw?.buildRuns, raw?.activeBuildRunId);
+    this.orders().restore(raw?.standingOrders, raw?.orderEditQueue);
+    this.publishing().restore(raw?.published);
+    this.batchRuns().restore(raw?.utilityBatches);
+    this.optimizeState = normalizeOptimizeState(raw?.optimize);
 
     // Any plaintext credential still in data.json moves to the secret store now,
     // then the file is rewritten without it. Must run after buildRuns is restored:
     // the persist below serializes them, and empty state here would wipe them.
     const store = this.secrets();
-    const { moved, settings } = migrateSecrets(loaded, store);
+    const { moved, settings } = moveToStore(loaded, store);
     this.settings = hydrate(settings, store);
+    const agent: unknown = Platform.isMobile ? null : this.app.loadLocalStorage?.(ACP_AGENT_STORAGE_KEY);
+    this.acpAgent = isRecord(agent) && typeof agent.command === "string" && typeof agent.sessionScope === "string"
+      ? { command: agent.command, sessionScope: agent.sessionScope }
+      : null;
+    this.settings.acpCommand = this.acpAgent?.command ?? "";
+    this._acpProvider = null;
+    this._router = null;
     this._mcpServersSnapshot = JSON.stringify(this.settings.mcpClientServers);
     if (moved.length > 0) {
       await this.persist();
-      new Notice(migrationNotice(moved), 15000);
+      new Notice(movedNotice(moved), 15000);
     }
   }
 
@@ -662,13 +687,16 @@ export default class ClaudeCompanionPlugin extends Plugin {
       // silently refused stay in the file so they are not lost from both places.
       const stripped = stripVerifiedSecrets(this.settings, store);
       this.unverifiedSecrets = stripped.unverified;
+      const vaultSettings: Partial<PluginSettings> = stripped.settings;
+      delete vaultSettings.acpCommand;
       const data = JSON.parse(JSON.stringify({
-        settings: stripped.settings,
+        settings: vaultSettings,
         conversations: this.convState.conversations,
         activeConversationId: this.convState.activeId,
         ...this.orders().serializeState(),
         ...this.publishing().serializeState(),
         optimize: this.optimizeState,
+        ...this.batchRuns().serializeState(),
         ...this.build().serializeState(),
       })) as PersistedData;
       await this.saveData(data);
@@ -681,9 +709,17 @@ export default class ClaudeCompanionPlugin extends Plugin {
     // Credentials go to the secret store first; persist() then strips them.
     syncSecrets(this.settings, this.secrets());
     await this.persist();
+    const command = this.settings.acpCommand.trim();
+    if (!Platform.isMobile && command !== (this.acpAgent?.command ?? "")) {
+      const agent = command ? { command, sessionScope: crypto.randomUUID() } : null;
+      this.app.saveLocalStorage(ACP_AGENT_STORAGE_KEY, agent);
+      this.acpAgent = agent;
+      this._acpProvider?.cancelAll();
+      this._acpProvider = null;
+    }
     // Rebuild providers if any credentials/hosts changed.
     this._router = null;
-    void this._claudeModels?.refresh();
+    void this._modelCatalogs?.claude.refresh();
     // External MCP server list changed → drop stale sessions so they reconnect fresh.
     const serversJson = JSON.stringify(this.settings.mcpClientServers);
     if (this._mcpServersSnapshot !== serversJson) {
@@ -774,6 +810,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
       case "codex-cli": return router.codexCli;
       case "opencode-cli": return router.opencodeCli;
       case "agy-cli": return router.agyCli;
+      case "acp-cli": return router.acpCli;
       default: return router.claudeCli;
     }
   }
@@ -785,18 +822,30 @@ export default class ClaudeCompanionPlugin extends Plugin {
     this._codexProvider ??= new CliProvider(codexBackend, runtime, () => this.vaultBasePath());
     this._opencodeProvider ??= new CliProvider(opencodeBackend, runtime, () => this.vaultBasePath());
     this._agyProvider ??= new CliProvider(agyBackend, runtime, () => this.vaultBasePath());
+    const agent = this.acpAgent;
+    this._acpProvider ??= new CliProvider(acpBackendFor(() => agent?.command ?? "", agent?.sessionScope), runtime, () => this.vaultBasePath());
     if (!this._router) {
-      this._router = new ProviderRouter(this.settings, () => this.utilityRouting().resolveSession(), {
+      const router: ProviderRouter = new ProviderRouter(this.settings, () => this.utilityRouting().resolveSession(), {
         cliRuntime: runtime,
         isMobile: Platform.isMobile,
         cliProvider: this._cliProvider,
         codexProvider: this._codexProvider,
         opencodeProvider: this._opencodeProvider,
         agyProvider: this._agyProvider,
+        acpProvider: this._acpProvider,
         deviceProvider: new DeviceProvider(this.settings.chatBackend === "device" ? this.deviceChat() : null),
+        modelCapabilities: (modelId) => this.modelCatalogs().claude.capabilities(modelId),
+        refreshModelCatalog: () => router === this.router() ? this.modelCatalogs().claude.refresh(true) : undefined,
       });
+      this._router = router;
     }
     return this._router;
+  }
+
+  testAcpCommand(command: string): ReturnType<CliProvider["test"]> {
+    const candidate = command.trim();
+    if (candidate === this.acpAgent?.command) return this.router().acpCli.test();
+    return new CliProvider(acpBackendFor(() => candidate), this.cliRuntime()).test();
   }
 
   private _deviceChat?: DeviceChatClient;
@@ -857,7 +906,7 @@ export default class ClaudeCompanionPlugin extends Plugin {
     return this.cliChat().runtime();
   }
 
-  async cliTurnRunner(opts: { conversationId: string; run: ToolRunKind; model: string; deps: InteractiveToolDeps; transcript: string; resumeSessionId?: string }): Promise<AgentTurnRunner> {
+  async cliTurnRunner(opts: CliTurnRunnerOptions): Promise<AgentTurnRunner> {
     return this.cliChat().turnRunner(opts);
   }
 
@@ -873,8 +922,8 @@ export default class ClaudeCompanionPlugin extends Plugin {
     await this._cliChat?.closeAll();
   }
 
-  async setConversationCliSession(conversationId: string, sessionId: string): Promise<void> {
-    return this.conversations().setCliSession(conversationId, sessionId);
+  async setConversationCliSession(conversationId: string, sessionId: string, sessionScope?: string): Promise<void> {
+    return this.conversations().setCliSession(conversationId, sessionId, sessionScope);
   }
 
   /**

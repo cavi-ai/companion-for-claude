@@ -20,13 +20,13 @@ search — including building the index — all work on mobile.
 
 Four things need special handling because they rely on a desktop-local runtime:
 
-- **CLI chat** — Claude Code, Codex, and OpenCode run only on desktop; use a direct
+- **CLI chat** — Claude Code, Codex, OpenCode, Antigravity, and ACP agents run only on desktop; use a direct
   API credential on mobile.
 - **The MCP bridge** — it runs an HTTP server. Use cloud sessions on mobile instead.
 - **Ollama** — local chat and embedding models need a localhost server. Utility
   work can use a reachable LAN/remote endpoint; if only a loopback endpoint is
   configured, Companion asks before using Claude for that mobile session.
-- **Session capture** — it reads Claude Code transcripts from disk. Browsing already-captured memory works fine on mobile.
+- **Session capture** — it reads Claude Code and Codex sessions from disk and OpenCode's through its CLI. Browsing already-captured memory works fine on mobile.
 
 On mobile the settings tab collapses those into one *🖥 Desktop-only features*
 note, so nothing looks broken.
@@ -43,6 +43,7 @@ contact their own configured providers and services.
 | Host | When |
 |---|---|
 | `api.anthropic.com` (or your gateway) | Chat, utility, and cloud-session requests |
+| `models.dev` (or your **Price catalog URL**) | Public model prices when a session cost is about to be shown: once a day, or again after ten minutes when a lookup brought no prices; off when the URL is empty |
 | `localhost:11434` | Your own Ollama server, if enabled |
 | The OpenAI-compatible endpoint you configure | Chat, utility, and embedding requests routed to that endpoint |
 | `huggingface.co` + `cdn.jsdelivr.net` | One-time embedding-model download, only after you click **Download** |
@@ -57,14 +58,14 @@ contact their own configured providers and services.
 | Any MCP server URL you configure | External MCP client tools, on explicit agent tool calls |
 
 On desktop, two optional features touch files outside the vault: session capture
-reads Claude Code transcripts from your Claude projects folder, and "open artifact
-in browser" writes a temp HTML file. Semantic search reads every note in your vault
+reads the sessions of the agents you select (Claude Code and Codex from their own
+folders, OpenCode through its CLI), and "open artifact in browser" writes a temp HTML file. Semantic search reads every note in your vault
 to build a local index. Desktop filesystem integrations are disabled on mobile.
 
 ## API key or subscription?
 
 Either. An **API key** works on desktop and mobile and bills your Anthropic API
-account. On desktop, **Claude Code**, **Codex**, and **OpenCode** use the
+account. On desktop, **Claude Code**, **Codex**, **OpenCode**, and **Antigravity** use the
 installed CLI’s sign-in without storing its credential in Companion. A **long-term OAuth token** from
 `claude setup-token` is the direct-API subscription alternative.
 
@@ -99,15 +100,18 @@ More in [claude-code-bridge.md](claude-code-bridge.md#troubleshooting).
 
 ## Which models can I use?
 
-The chat header’s model picker groups choices by backend: Claude API and Auto,
-available desktop CLIs, configured local endpoints, and on-device models. The
-composer repeats the same choices on wide panes. Local endpoints and CLI backends
-can supply their own model lists; the current configured model remains available.
-With a direct API credential, the Claude choices also include the models the
-Models API reports for it.
+The chat header lists each Claude model once. Picking another Claude model keeps
+the current Claude connection. Use the shortcuts below the list to switch the
+same model between Auto, Claude API and Claude Code when available. Wide panes
+offer the same choices in the composer.
+
+Search by name, model ID or provider. With a direct API credential the Claude
+list comes from the Models API; on Claude Code it comes from the installed
+command. Other desktop CLIs, local endpoints and on-device models have separate
+lists. Detect keeps your saved model even if the server omits it.
 
 Use **Custom model id** in provider settings for a Claude or gateway model outside
-the built-in list. See [models and authentication](auth.md#models).
+the reported list. See [models and authentication](auth.md#models).
 
 ## Will it change my notes without asking?
 
@@ -132,4 +136,4 @@ Use the community store — that's the released, reviewed build. Use
 
 
 Bugs and feature requests: a GitHub issue. Suspected vulnerabilities: **not** a
-public issue — follow [`SECURITY.md`](https://github.com/cavi-ai/claude-obsidian/blob/ab8f321c4ce0f57d4bebb8ce876c28a1031316b4/SECURITY.md).
+public issue — follow [`SECURITY.md`](https://github.com/cavi-ai/claude-obsidian/blob/a349ef0243bc07e0e3c6e509bb73d6c4ab7f7790/SECURITY.md).

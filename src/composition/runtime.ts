@@ -31,10 +31,10 @@ export function buildBuildController(host: BuildHost, wiring: BuildWiring): Buil
         const file = host.app.vault.getAbstractFileByPath(path);
         return file instanceof TFile ? host.app.vault.cachedRead(file) : Promise.reject(new Error(`File not found: ${path}`));
       },
-      processFile: async (path, fn) => {
+      modifyFile: async (path, content) => {
         const file = host.app.vault.getAbstractFileByPath(path);
         if (!(file instanceof TFile)) throw new Error(`File not found: ${path}`);
-        await host.app.vault.process(file, fn);
+        await host.app.vault.modify(file, content);
       },
     },
     createFile: async (path, content) => { await host.app.vault.create(path, content); },

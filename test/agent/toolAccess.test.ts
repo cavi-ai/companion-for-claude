@@ -6,7 +6,7 @@ const def = (name: string, readOnlyHint?: boolean): McpToolDef => ({ name, descr
 
 const read = "vault_search";
 const write = "note_create";
-const unmarked = "legacy_tool";
+const unmarked = "unannotated_tool";
 const propose = PROPOSE_EDIT_DEF.name;
 const external = "mcp__github__create_issue";
 const unlisted = "note_delete";

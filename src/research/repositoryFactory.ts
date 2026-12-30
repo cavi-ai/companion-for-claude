@@ -6,7 +6,9 @@
 
 import { App, TFile, normalizePath, parseYaml } from "obsidian";
 import { ResearchRepository } from "./repository";
-import type { ResearchNoteInput } from "./parse";
+import { parseResearchRecord, type ResearchNoteInput } from "./parse";
+import { captureSection } from "./render";
+import { prepareSourceMarkdown, renderSourceMarkdown } from "../sources/sourceMarkdown";
 import { frontmatterBlock, readFrontmatter } from "../markdown/frontmatter";
 
 export interface ResearchRepositoryFactoryOptions {
@@ -47,6 +49,29 @@ export function createResearchRepository(app: App, opts: ResearchRepositoryFacto
       const prefixes = PROJECT_PREFIXES.map((name) => `${folder}/${name}/`);
       return readNotes(app.vault.getMarkdownFiles().filter((file) => file.path === projectPath || prefixes.some((prefix) => file.path.startsWith(prefix))));
     },
+    pathExists: (path) => Boolean(app.vault.getAbstractFileByPath(normalizeWrite(path))),
+    fillWebCapture: async (source, text, fingerprint, metadata) => {
+      const file = app.vault.getAbstractFileByPath(normalizeWrite(source.path));
+      if (!(file instanceof TFile)) throw new Error(`Research source not found: ${source.path}`);
+      await app.vault.process(file, current => {
+        const prepared = prepareSourceMarkdown(current);
+        const { properties: frontmatter, body } = prepared;
+        const { record, issues } = parseResearchRecord({ path: file.path, frontmatter, body });
+        if (issues.length || record?.type !== "research-source" || record.sourceKind !== "web"
+            || record.project !== source.project || record.url !== source.url || record.asset
+            || record.capturedContent !== undefined || "content_fingerprint" in frontmatter) {
+          throw new Error("Source changed during capture. Reload the source before retrying.");
+        }
+        // Preserve human annotations and YAML formatting in the same atomic write.
+        prepared.document.set("content_fingerprint", fingerprint);
+        if (!record.authors?.length && metadata.authors?.length) prepared.document.set("authors", metadata.authors);
+        if (!record.published && metadata.published) prepared.document.set("published", metadata.published);
+        const at = body.search(/^## Notes[ \t]*$/m);
+        const split = at < 0 ? body.length : at;
+        prepared.body = body.slice(0, split) + (at < 0 ? "\n\n" : "") + captureSection(text) + "\n\n" + body.slice(split);
+        return renderSourceMarkdown(prepared);
+      });
+    },
     createWithParents: async (path, content) => {
       const normalized = normalizeWrite(path);
       if (app.vault.getAbstractFileByPath(normalized)) throw new Error(`File already exists: ${normalized}`);
@@ -74,5 +99,5 @@ export function createResearchRepository(app: App, opts: ResearchRepositoryFacto
           },
         }
       : {}),
-  }, app);
+  }, app.vault);
 }

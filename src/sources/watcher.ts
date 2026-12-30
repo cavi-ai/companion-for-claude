@@ -1,7 +1,17 @@
 import { parseClipUrl } from "./detect";
+import { isResearchType } from "../research/types";
 import { prepareSourceMarkdown } from "./sourceMarkdown";
 
 const SUPPORTED = new Set(["md", "csv"]);
+
+export function managedNoteType(content: string): string | undefined {
+  try {
+    const { type } = prepareSourceMarkdown(content).properties;
+    return isResearchType(type) || type === "triage" ? type : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Whether the note's frontmatter (not its body) carries `source_enriched: true`. */
 export function isSourceEnriched(content: string): boolean {
@@ -35,6 +45,6 @@ export function shouldEnrich(i: EnrichGuardInput): boolean {
   if (!inbox) return false;
   if (i.path !== inbox && !i.path.startsWith(`${inbox}/`)) return false;
   if (i.recentlyWritten.has(i.path)) return false;
-  if (i.ext === "md" && isSourceEnriched(i.content)) return false;
+  if (i.ext === "md" && (managedNoteType(i.content) || isSourceEnriched(i.content))) return false;
   return true;
 }

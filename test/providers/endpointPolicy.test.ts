@@ -41,12 +41,12 @@ describe("classifyEndpoint", () => {
 });
 
 describe("sanitizeEndpointForDisplay", () => {
-  it("removes userinfo, query, and fragment from a parseable legacy endpoint", () => {
+  it("removes userinfo, query, and fragment from a parseable endpoint", () => {
     expect(sanitizeEndpointForDisplay("http://alice:supersecret@models.example.com:1234/v1?token=private#fragment"))
       .toBe("http://models.example.com:1234/v1");
   });
 
-  it("does not expose userinfo from a malformed legacy endpoint", () => {
+  it("does not expose userinfo from a malformed endpoint", () => {
     const display = sanitizeEndpointForDisplay("http://alice:supersecret@");
     expect(display).not.toContain("alice");
     expect(display).not.toContain("supersecret");

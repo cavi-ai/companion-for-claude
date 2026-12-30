@@ -1,8 +1,7 @@
 import { researchModelChip, type ResearchModelStatus } from "../research/researchModel";
-import { CLAUDE_MODELS } from "../claude/models";
-import type { ClaudeModel } from "../types";
+import type { ListedModel } from "../models/catalog";
 
-export function renderResearchModelChip(parent: HTMLElement, status: ResearchModelStatus | undefined, open: (() => void) | undefined, models: ClaudeModel[] = CLAUDE_MODELS): void {
+export function renderResearchModelChip(parent: HTMLElement, status: ResearchModelStatus | undefined, open: (() => void) | undefined, models: readonly ListedModel[] = []): void {
   if (!status) return;
   const chip = researchModelChip(status);
   const label = status.available && status.model !== "off" ? models.find(model => model.id === status.modelId)?.label ?? chip.text : chip.text;

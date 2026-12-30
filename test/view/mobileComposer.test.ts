@@ -5,12 +5,12 @@ import { ChatSession } from "../../src/view/chat/chatSession";
 import { DEFAULT_SETTINGS } from "../../src/types";
 import { defaultChatControls } from "../../src/claude/chatControls";
 import type { ComposerHost } from "../../src/view/chat/hosts";
-import { curatedModels } from "../fakes/curatedModels";
+import { CHOSEN_MODEL, noPrices, reportedCatalogs } from "../fakes/modelCatalogs";
 
 function mountComposer(): { root: FakeElement; composer: Composer; chat: ChatSession; send: ComposerDeps["onSend"] } {
   const plugin = {
     settings: structuredClone(DEFAULT_SETTINGS),
-    claudeModels: curatedModels, router: () => ({
+    modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
       ollama: { listModels: async () => [] },
       openaiCompat: { listModels: async () => [] },
       chatCapabilities: () => ({ agentActions: true, claudeControls: false, metered: false, local: false, cli: false }),
@@ -25,7 +25,7 @@ function mountComposer(): { root: FakeElement; composer: Composer; chat: ChatSes
     onSend: vi.fn(),
   } as unknown as ComposerDeps;
   const chat = new ChatSession({ writes: () => false, setWrites: vi.fn(), save: vi.fn(async () => undefined), notify: vi.fn() });
-  chat.controls = defaultChatControls(DEFAULT_SETTINGS.model);
+  chat.controls = defaultChatControls(CHOSEN_MODEL);
   const composer = new Composer(new App() as never, plugin, chat, deps);
   const root = new FakeElement();
   composer.mount(root as unknown as HTMLElement, []);

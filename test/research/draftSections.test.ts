@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { fnv1aHex } from "../../src/hashing";
 import {
   applyDraftSection,
   cleanModelMarkdown,
   containsReservedMarker,
-  convertV1Document,
   normalizeSectionBody,
   parseDraftSections,
   renderManagedDocument,
@@ -23,15 +21,9 @@ const drafted: DraftSectionEnvelope = {
 };
 const outline = (id: string, claim: string): DraftSectionEnvelope => ({ id, claimPaths: [`Research/Claims/${claim}.md`], evidence: [], citations: [], provider: "companion", model: "evidence-outline-v1", generatedAt: "outline" });
 
-function v1Section(envelope: DraftSectionEnvelope, content: string, acceptedContent = content): string {
-  const meta = encodeURIComponent(JSON.stringify(envelope));
-  return `<!-- cavi:draft-section version=1 meta=${meta} fingerprint=fnv1a-${fnv1aHex(acceptedContent)} -->\n${content}\n<!-- cavi:draft-section:end id=${envelope.id} -->`;
-}
-
-describe("research document format v2", () => {
+describe("research document format", () => {
   it("round-trips clean prose with one provenance block at the end", () => {
     const doc = renderManagedDocument("# Draft", [{ envelope: drafted, heading: "External validity", markdown: "Performance varied by domain [@smith2025]." }]);
-    expect(doc).not.toContain("cavi:draft-section");
     expect(doc).toContain("## External validity\n\nPerformance varied by domain [@smith2025].");
     expect(doc.split("```claude-provenance")[0]).not.toMatch(/claimPaths|fnv1a/);
     expect(doc.endsWith("```\n")).toBe(true);
@@ -111,7 +103,6 @@ describe("research document format v2", () => {
   });
 
   it("rejects reserved markers", () => {
-    expect(containsReservedMarker("<!-- cavi:draft-section")).toBe(true);
     expect(containsReservedMarker("x\n```claude-provenance\n{}")).toBe(true);
     expect(() => normalizeSectionBody("text ```claude-provenance")).toThrow(/reserved Companion marker/);
   });
@@ -165,18 +156,9 @@ describe("research document format v2", () => {
 describe("CRLF documents", () => {
   const crlf = (text: string) => text.replace(/\n/g, "\r\n");
 
-  it("reads a CRLF v2 note with a multi-line section as unmodified", () => {
+  it("reads a CRLF note with a multi-line section as unmodified", () => {
     const doc = renderManagedDocument("# Draft", [{ envelope: outline("c-a", "A"), heading: "A", markdown: "Line one.\nLine two.\n\nPara two." }]);
     expect(parseDraftSections(crlf(doc)).sections.map(({ markdown, modifiedSinceReview }) => [markdown, modifiedSinceReview])).toEqual([["Line one.\nLine two.\n\nPara two.", false]]);
-  });
-
-  it("reads and converts a CRLF v1 note", () => {
-    const v1 = crlf(`# Outline\n\n${v1Section(outline("claim-a", "Claim A"), "## Claim A\n\nLine one.\nLine two.")}\n`);
-    const parsed = parseDraftSections(v1);
-    expect(parsed.sections.map(({ heading, markdown, modifiedSinceReview }) => [heading, markdown, modifiedSinceReview])).toEqual([["Claim A", "Line one.\nLine two.", false]]);
-    const { document, converted } = convertV1Document(v1);
-    expect(converted).toBe(1);
-    expect(document).not.toContain("\r");
   });
 
   it("writes LF only after an accept", () => {
@@ -188,73 +170,7 @@ describe("CRLF documents", () => {
   });
 });
 
-describe("old v1 documents", () => {
-  const b = { ...drafted, id: "claim-b", claimPaths: ["Research/Claims/B claim.md"] };
-  const v1 = `# Outline\n\n${v1Section(outline("claim-a", "Claim A"), "## Claim A\n\nProposition A.")}\n${v1Section(b, "Hand edited B [@smith2025].", "Drafted B [@smith2025].")}\n`;
-
-  it("parses v1 sections with headings and modified status", () => {
-    expect(parseDraftSections(v1)).toEqual({
-      format: "v1",
-      issues: [],
-      sections: [
-        { envelope: outline("claim-a", "Claim A"), heading: "Claim A", markdown: "Proposition A.", modifiedSinceReview: false },
-        { envelope: b, heading: "B claim", markdown: "Hand edited B [@smith2025].", modifiedSinceReview: true },
-      ],
-    });
-  });
-
-  it("converts to v2 and keeps every status", () => {
-    const { document, converted } = convertV1Document(v1);
-    expect(converted).toBe(2);
-    expect(document).not.toContain("cavi:draft-section");
-    expect(document.startsWith("# Outline\n\n## Claim A\n\nProposition A.\n\n## B claim\n\nHand edited B [@smith2025].")).toBe(true);
-    expect(parseDraftSections(document)).toEqual({
-      format: "v2",
-      issues: [],
-      sections: [
-        { envelope: outline("claim-a", "Claim A"), heading: "Claim A", markdown: "Proposition A.", modifiedSinceReview: false },
-        { envelope: b, heading: "B claim", markdown: "Hand edited B [@smith2025].", modifiedSinceReview: true },
-      ],
-    });
-  });
-
-  it("converts before applying an accepted draft", () => {
-    const previewed = parseDraftSections(v1).sections[0]!;
-    const next = applyDraftSection(v1, previewed, { ...outline("claim-a", "Claim A"), provider: "anthropic", model: "m" }, "New A.");
-    const parsed = parseDraftSections(next);
-    expect(next).not.toContain("cavi:draft-section");
-    expect(parsed.sections.map(({ markdown, modifiedSinceReview }) => [markdown, modifiedSinceReview])).toEqual([["New A.", false], ["Hand edited B [@smith2025].", true]]);
-  });
-
-  describe("prose outside managed sections", () => {
-    const a = outline("claim-a", "Claim A");
-    const stray = `# Outline\n\n${v1Section(a, "## Claim A\n\nProposition A.")}\nMy note between.\n${v1Section(b, "Body B.")}\n\nMy closing note.\n`;
-
-    it("names each section followed by stray prose and refuses to convert or apply", () => {
-      const parsed = parseDraftSections(stray);
-      expect(parsed.issues).toEqual([
-        'Text after "Claim A" is outside a managed section — put it under its own ## heading, then clean up again',
-        'Text after "B claim" is outside a managed section — put it under its own ## heading, then clean up again',
-      ]);
-      expect(() => convertV1Document(stray)).toThrow(/outside a managed section/);
-      expect(() => applyDraftSection(stray, parsed.sections[0]!, a, "New A.")).toThrow(/outside a managed section/);
-    });
-
-    it("converts once the prose sits under its own headings and keeps it byte for byte", () => {
-      const fixed = `# Outline\n\n${v1Section(a, "## Claim A\n\nProposition A.")}\n\n## Notes\n\nMy note between.\n\n${v1Section(b, "Body B.")}\n\n## Notes 2\n\nMy closing note.\n`;
-      const { document } = convertV1Document(fixed);
-      const parsed = parseDraftSections(document);
-      expect(parsed.issues).toEqual([]);
-      expect(parsed.sections.map(({ modifiedSinceReview }) => modifiedSinceReview)).toEqual([false, false]);
-      const next = applyDraftSection(fixed, parsed.sections[1]!, b, "New B.");
-      expect(next).toContain("## Notes\n\nMy note between.\n");
-      expect(next).toContain("## Notes 2\n\nMy closing note.\n");
-    });
-  });
-
-  it("refuses to convert a document that mixes formats", () => {
-    const mixed = `${v1}\n${renderManagedDocument("", [{ envelope: drafted, heading: "X", markdown: "Y [@smith2025]." }])}`;
-    expect(() => convertV1Document(mixed)).toThrow(/mixes old and new/);
-    expect(parseDraftSections(mixed).issues).toEqual(["Document mixes old and new section markers"]);
-  });
+it("tracks sections only through a provenance block", () => {
+  const untracked = "# Outline\n\n<!-- cavi:draft-section version=1 meta=%7B%7D fingerprint=fnv1a-0 -->\n## Claim A\n\nText.\n";
+  expect(parseDraftSections(untracked)).toEqual({ format: "none", sections: [], issues: [] });
 });

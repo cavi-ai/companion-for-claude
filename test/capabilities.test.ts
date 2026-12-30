@@ -1,86 +1,76 @@
 import { describe, it, expect } from "vitest";
-import { capabilitiesFor, effortLevels, clampEffort } from "../src/claude/capabilities";
+import { parseModelList } from "../src/claude/modelList";
+import { clampEffort, effortWithThinkingOff, UNREPORTED } from "../src/models/catalog";
+import { apiModel, capsOf, catalogOver, MODELS_API_RESPONSE } from "./fakes/modelsApi";
 
-describe("capabilitiesFor", () => {
-  it("Opus 4.8 / 4.7 — no temperature, adaptive thinking, effort incl. max", () => {
-    for (const id of ["claude-opus-4-8", "claude-opus-4-7"]) {
-      const c = capabilitiesFor(id);
-      expect(c.temperature).toBe(false);
-      expect(c.thinking).toBe("adaptive");
-      expect(c.effort).toBe(true);
-      expect(c.effortMax).toBe(true);
-    }
+const ALL = ["low", "medium", "high", "xhigh", "max"];
+
+describe("request fields from the Models API", () => {
+  it("Haiku 5.5 — adaptive thinking that can be disabled, every effort level, no sampling, 1M window", () => {
+    const haiku = parseModelList(MODELS_API_RESPONSE).find((model) => model.id === "claude-haiku-5-5")!;
+    expect(haiku.capabilities).toEqual({ temperature: false, thinking: "adaptive", effortLevels: ALL, thinkingOff: "disabled" });
+    expect(haiku).toMatchObject({ label: "Claude Haiku 5.5", contextWindow: 1_000_000, maxOutput: 128_000 });
   });
-  it("Opus 5 — no temperature, adaptive thinking, effort incl. max", () => {
-    const c = capabilitiesFor("claude-opus-5");
-    expect(c.temperature).toBe(false);
-    expect(c.thinking).toBe("adaptive");
-    expect(c.effort).toBe(true);
-    expect(c.effortMax).toBe(true);
-  });
-  it("Opus 4.6 / 4.5 — temperature ok, adaptive thinking, effort incl. max", () => {
-    for (const id of ["claude-opus-4-6", "claude-opus-4-5"]) {
-      const c = capabilitiesFor(id);
-      expect(c.temperature).toBe(true);
-      expect(c.thinking).toBe("adaptive");
-      expect(c.effortMax).toBe(true);
-    }
-  });
-  it("Sonnet 5 drops temperature while Sonnet 4.6 still accepts it", () => {
-    expect(capabilitiesFor("claude-sonnet-5")).toMatchObject({
-      temperature: false,
-      thinking: "adaptive",
-      effort: true,
-      effortMax: false,
-    });
-    expect(capabilitiesFor("claude-sonnet-4-6").temperature).toBe(true);
-  });
-  it("Sonnet 5.5 — adaptive thinking, turned off via between_tools at high effort or below", () => {
-    expect(capabilitiesFor("claude-sonnet-5-5")).toEqual({
-      temperature: false, thinking: "adaptive", effort: true, effortMax: true,
-      maxEffortWithoutThinking: "high", thinkingOff: "between_tools",
-    });
-  });
-  it("Opus 5.5, Fable 5/5.1, Mythos 5/5.1 — thinking always on, full effort, no temperature", () => {
-    for (const id of ["claude-opus-5-5", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-1", "claude-mythos-5"]) {
-      expect(capabilitiesFor(id)).toMatchObject({ temperature: false, thinking: "always", effort: true, effortMax: true });
-    }
-  });
-  it("Fable and Mythos reject temperature", () => {
-    for (const id of ["claude-fable-5", "claude-mythos-5", "claude-mythos-preview"]) {
-      expect(capabilitiesFor(id).temperature).toBe(false);
-    }
-  });
-  it("Haiku 4.5 — adaptive thinking, no effort (incl. dated snapshot)", () => {
+  it("Haiku 4.5 — budget thinking, no effort, sampling accepted, under its dated and undated id", () => {
     for (const id of ["claude-haiku-4-5", "claude-haiku-4-5-20251001"]) {
-      const c = capabilitiesFor(id);
-      expect(c.thinking).toBe("adaptive");
-      expect(c.effort).toBe(false);
+      expect(capsOf(id)).toEqual({ temperature: true, thinking: "budget", effortLevels: [] });
     }
   });
-  it("Sonnet 4.5 / older — budget thinking, no effort, temperature ok", () => {
-    const c = capabilitiesFor("claude-sonnet-4-5");
-    expect(c.thinking).toBe("budget");
-    expect(c.effort).toBe(false);
-    expect(c.temperature).toBe(true);
+  it("a provider that lists the undated id answers for the dated one", async () => {
+    const catalog = catalogOver(() => "credential", async () => ({ data: [apiModel("claude-haiku-4-5", "Claude Haiku 4.5", ["enabled", "disabled"], [], 200_000, 64_000)] }));
+    await catalog.refresh();
+    expect(catalog.capabilities("claude-haiku-4-5-20251001").thinking).toBe("budget");
+    expect(catalog.contextWindow("claude-haiku-4-5-20251001")).toBe(200_000);
+    expect(catalog.capabilities("claude-haiku-4").thinking).toBe("none");
   });
-  it("unknown / custom id — conservative: temperature on, no thinking/effort", () => {
-    const c = capabilitiesFor("my-local-llama");
-    expect(c).toEqual({ temperature: true, thinking: "none", effort: false, effortMax: false });
+  it("a model whose only thinking type is adaptive always thinks", () => {
+    for (const id of ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5"]) {
+      expect(capsOf(id)).toEqual({ temperature: false, thinking: "always", effortLevels: ALL });
+    }
+  });
+  it("Sonnet 5.5 turns thinking off with between_tools", () => {
+    expect(capsOf("claude-sonnet-5-5")).toEqual({ temperature: false, thinking: "adaptive", effortLevels: ALL, thinkingOff: "between_tools" });
+  });
+  it("Opus 5 / 4.8 / 4.7 and Sonnet 5 — adaptive thinking, disabled accepted, no sampling", () => {
+    for (const id of ["claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5"]) {
+      expect(capsOf(id)).toEqual({ temperature: false, thinking: "adaptive", effortLevels: ALL, thinkingOff: "disabled" });
+    }
+  });
+  it("Opus 4.6 / Sonnet 4.6 — adaptive thinking, sampling accepted, max effort without xhigh", () => {
+    for (const id of ["claude-opus-4-6", "claude-sonnet-4-6"]) {
+      expect(capsOf(id)).toEqual({ temperature: true, thinking: "adaptive", alsoSupportsThinkingBudget: true, effortLevels: ["low", "medium", "high", "max"], thinkingOff: "disabled" });
+    }
+  });
+  it("a model that does not think takes sampling parameters and no thinking field", () => {
+    expect(parseModelList({ data: [apiModel("vendor-small-1", "Small", [], [])] })[0]!.capabilities).toEqual({ temperature: true, thinking: "none", effortLevels: [] });
+  });
+  it("an entry with no capabilities object reports none", () => {
+    expect(parseModelList({ data: [{ type: "model", id: "claude-brand-new-7" }] })).toEqual([{ id: "claude-brand-new-7", label: "claude-brand-new-7" }]);
+  });
+  it("leaves out retired models", () => {
+    expect(parseModelList({ data: [{ ...apiModel("claude-old-1", "Old", [], []), lifecycle: "retired" }] })).toEqual([]);
+  });
+  it("a model the provider did not report gets required fields only", () => {
+    expect(capsOf("my-local-llama")).toBe(UNREPORTED);
+    expect(UNREPORTED).toEqual({ temperature: false, thinking: "none", effortLevels: [] });
   });
 });
 
-describe("effortLevels / clampEffort", () => {
-  it("returns no levels when effort is unsupported", () => {
-    expect(effortLevels(capabilitiesFor("claude-haiku-4-5"))).toEqual([]);
-    expect(clampEffort(capabilitiesFor("claude-haiku-4-5"), "high")).toBeNull();
+describe("clampEffort / effortWithThinkingOff", () => {
+  it("returns null when the model takes no effort", () => {
+    expect(clampEffort(capsOf("claude-haiku-4-5"), "high")).toBeNull();
   });
-  it("includes max only for Opus tier", () => {
-    expect(effortLevels(capabilitiesFor("claude-opus-4-8"))).toContain("max");
-    expect(effortLevels(capabilitiesFor("claude-sonnet-4-6"))).not.toContain("max");
+  it("keeps a level the model accepts and replaces any other with high", () => {
+    expect(clampEffort(capsOf("claude-opus-4-8"), "xhigh")).toBe("xhigh");
+    expect(clampEffort(capsOf("claude-sonnet-4-6"), "max")).toBe("max");
+    expect(clampEffort(capsOf("claude-sonnet-4-6"), "xhigh")).toBe("high");
   });
-  it("clamps an out-of-range effort to high", () => {
-    expect(clampEffort(capabilitiesFor("claude-sonnet-4-6"), "max")).toBe("high");
-    expect(clampEffort(capabilitiesFor("claude-opus-4-8"), "xhigh")).toBe("xhigh");
+  it("uses the top level when the model has no high", () => {
+    expect(clampEffort({ ...UNREPORTED, effortLevels: ["low", "medium"] }, "max")).toBe("medium");
+  });
+  it("sends levels above high as high once thinking is off", () => {
+    expect(effortWithThinkingOff(capsOf("claude-haiku-5-5"), "max")).toBe("high");
+    expect(effortWithThinkingOff(capsOf("claude-opus-5"), "xhigh")).toBe("high");
+    expect(effortWithThinkingOff(capsOf("claude-opus-5"), "medium")).toBe("medium");
   });
 });

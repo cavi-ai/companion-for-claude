@@ -15,6 +15,7 @@ import type { ChatTurnService } from "../../chat/turnService";
 import { rememberTurnContext, rememberTurnMedia, type TurnContextAttachments } from "../../chat/turnSources";
 import { preflightTurn, startTurn, turnHistory, turnPersistence, type TurnStart } from "../../chat/turnStart";
 import type { ChatControls } from "../../claude/chatControls";
+import { cliNotReadyText } from "../../cli/notReady";
 import { resolveModelId } from "../../claude/models";
 import type { PreparedAttachedNote } from "../../context/attachedNotes";
 import type { MediaAttachment } from "../../context/attachments";
@@ -24,6 +25,7 @@ import type { Conversation } from "../../conversations/store";
 import { projectSearchScope } from "../../projects/model";
 import { routeTurn } from "../../providers/chatTurn";
 import type { ChatBackend } from "../../providers/fallback";
+import { refusalNotice } from "../../providers/refusal";
 import type { ContentBlock, Provider } from "../../providers/types";
 import { errorMessage } from "../../records";
 import type { ChatMessage, ContextToggles } from "../../types";
@@ -64,6 +66,8 @@ export interface TurnExecutionDeps {
   agentTurn: TurnRunners["agentTurn"];
   streamTurn: TurnRunners["streamTurn"];
   refreshBackendPill(): void;
+  /** Open the model picker. */
+  chooseModel(): void;
   refreshTabTitle(): void;
   setSending(sending: boolean): void;
   clearInterruptedTurnRow(): void;
@@ -221,19 +225,21 @@ export class TurnExecution {
     const preflight = await preflightTurn({
       backend,
       hasMedia,
+      modelOverride,
       chatProvider: () => router.chatProvider(),
       chatCapabilities: () => router.chatCapabilities(),
       anthropicHasCredentials: () => router.anthropic.hasCredentials(),
       cliSignIn: () => {
         const entry = cliEntries(router).find((e) => e.backend.id === backend);
         return entry
-          ? { label: entry.backend.label, signInHint: entry.backend.signInHint, available: () => entry.provider.available(), refresh: () => entry.provider.refresh() }
+          ? { label: entry.backend.label, notReadyText: () => cliNotReadyText(entry.backend, entry.provider.probe?.()), available: () => entry.provider.available(), refresh: () => entry.provider.refresh() }
           : null;
       },
     });
     if (!isCurrent() || selection !== this.currentModelSelection()) return null;
     if (!preflight.ok) {
       new Notice(preflight.notice);
+      if (preflight.needsModel) this.deps.chooseModel();
       return null;
     }
     const { provider, model, caps } = preflight;
@@ -328,7 +334,7 @@ export class TurnExecution {
 
     this.deps.setSending(true);
     opts?.submission?.accepted();
-    this.chat.turn.turnUsage = null;
+    this.chat.turn.turnUsage = [];
     if (!started.regenerating) {
       this.deps.renderUserMessage(display ?? userText, { command: display !== undefined, prompt: userText });
     }
@@ -356,7 +362,7 @@ export class TurnExecution {
       new Notice(
         provider.id === "device"
           ? "On-device GPU models support text chat. Agent tools are off for this backend."
-          : "The selected local model doesn't support tools, so the agent is off. Pick a tool-capable model (e.g. llama3.1, qwen3) in settings → Local models.",
+          : "The selected local model doesn't support tools, so the agent is off. Pick a tool-capable model in settings → Local models.",
         8000,
       );
     }
@@ -396,17 +402,21 @@ export class TurnExecution {
     });
     const attachRendering = this.deps.beginAssistantRender(wantThinking);
     // ChatTurnService owns routing and persistence after the view closes.
-    const coreRun = (handlers: AgentTurnHandlers, signal: AbortSignal): Promise<AgentTurnResult> => routeTurn(
-      { backend, agent: agentRoute, providerId: provider.id, hasMedia },
-      {
-        primary: () => agentRoute
-          ? this.deps.agentTurn(apiMessages, handlers, signal, turn.conversationId)
-          : this.deps.streamTurn(startedOnLocal ? "local" : "claude", apiMessages, handlers, signal),
-        localFallback: () => router.localFallback(),
-        local: (fallback) => this.deps.streamTurn("local", apiMessages, handlers, signal, fallback),
-      },
-      handlers,
-    );
+    const coreRun = async (handlers: AgentTurnHandlers, signal: AbortSignal): Promise<AgentTurnResult> => {
+      const result = await routeTurn(
+        { backend, agent: agentRoute, providerId: provider.id, hasMedia },
+        {
+          primary: () => agentRoute
+            ? this.deps.agentTurn(apiMessages, handlers, signal, turn.conversationId)
+            : this.deps.streamTurn(startedOnLocal ? "local" : "claude", apiMessages, handlers, signal),
+          localFallback: () => router.localFallback(),
+          local: (fallback) => this.deps.streamTurn("local", apiMessages, handlers, signal, fallback),
+        },
+        handlers,
+      );
+      if (result.refusal) handlers.onNotice?.(refusalNotice(result.refusal, result.text.trim().length > 0));
+      return result;
+    };
 
     // Starting and subscribing must use the same service instance.
     const turnService = this.plugin.turnService();

@@ -20,6 +20,7 @@ export function agentItems(ctx: AgentItemsContext): SettingGroupItem[] {
     { name: "Rewrite button on selection", desc: "Show a small “Rewrite with Claude” action above selected text. Desktop only.", control: { type: "toggle", key: "selectionActionEnabled" } },
     { name: "Max tool iterations per turn", desc: "How many search/read/write rounds Claude may take before it must answer. When the cap stops a turn, a Continue button resumes it.", control: { type: "slider", key: "agentMaxIterations", min: 1, max: 50, step: 1 } },
     { name: "Auto-continue capped turns", desc: "When a turn hits the iteration cap, keep going automatically (up to 4 chained continuations) instead of waiting for you to press Continue.", control: { type: "toggle", key: "agentAutoContinue" } },
+    { name: "Progress notes between tool calls", desc: "Anthropic API only. Ask Claude for a short note on what it is doing before each tool call. Shown reasoning replaces the notes, and models that do not support them reject the request.", control: { type: "toggle", key: "agentProgressNotes" } },
     { name: "Web search tool", desc: "Let Claude search the public web from chat (explicit searches only — nothing fires in the background).", control: { type: "toggle", key: "webSearchEnabled" } },
     {
       name: "Search engine",
@@ -42,5 +43,6 @@ export function agentItems(ctx: AgentItemsContext): SettingGroupItem[] {
       },
     },
     { name: "Web fetch tool", desc: "Let Claude read a public web page as clean markdown — after a search, or a URL you give it.", control: { type: "toggle", key: "webFetchEnabled" } },
+    { name: "Provider web tools", desc: "Anthropic API only. The web tools turned on above run on the provider's servers instead, and Claude cites its sources as links. The provider bills the searches. This applies to standing orders too, so they can run billed searches while no one is watching.", control: { type: "toggle", key: "serverWebTools" } },
   ];
 }

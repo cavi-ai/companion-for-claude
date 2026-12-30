@@ -3,6 +3,7 @@
 import type { TokenUsage } from "../../claude/sse";
 import { parseAgyModels } from "../modelDiscovery";
 import type { CliEvent } from "../streamJson";
+import { missingFlagProblem } from "./requiredFlags";
 import type { CliArgvInput, CliBackend, CliCompletionArgvInput } from "./types";
 
 type Json = Record<string, unknown>;
@@ -157,7 +158,11 @@ export const agyBackend: CliBackend = {
   supportsPermissionPrompt: false,
   supportsMcp: false,
   signInHint: "run `agy` and sign in",
-  async probe(run) {
+  requiredFlags: ["--output-format", "--disable-slash-commands", "--sandbox", "--model", "--conversation", "--print"],
+  helpArgv: ["--help"],
+  async probe(run, version = "") {
+    const problem = await missingFlagProblem(agyBackend, run, version);
+    if (problem) return { loggedIn: false, method: "", problem };
     const first = await run(["--output-format", "json", "models"]);
     const combinedFirst = `${first.stdout}\n${first.stderr ?? ""}`;
     const res = first.code !== 0 && /flags provided but not defined|unknown flag/i.test(combinedFirst)

@@ -2,20 +2,23 @@
 // endpoint hosts, model pickers with Detect, connection tests, and the tag
 // classifier backend.
 
-import { type SettingGroupItem } from "obsidian";
+import type { ButtonComponent, DropdownComponent, SettingGroupItem, TextComponent } from "obsidian";
 import { CompanionNotice as Notice } from "../notice";
 import type ClaudeCompanionPlugin from "../main";
-import { mergeDetectedModels } from "../providers/localModels";
+import { mergeDetectedModels, ollamaHostKey, ollamaKey, supportsOllamaChat } from "../providers/localModels";
 import type { ProviderStatus } from "../providers/types";
+import { CHOOSE_MODEL } from "../view/chat/modelCatalog";
+import { utilityModelItems } from "./utilityModel";
 
 /** Models found by the last Detect, kept by the settings tab across re-renders. */
 export interface DetectedModels {
-  ollama: string[] | null;
+  ollama: { host: string; models: ReadonlyMap<string, readonly string[]> } | null;
   endpoint: string[] | null;
+  endpointCurrent?: () => boolean;
 }
 
 export interface LocalModelsItemsContext {
-  plugin: Pick<ClaudeCompanionPlugin, "refreshViews" | "router" | "saveSettings" | "settings">;
+  plugin: Pick<ClaudeCompanionPlugin, "modelCatalogs" | "onSettingsChanged" | "refreshViews" | "router" | "saveSettings" | "settings">;
   detected: DetectedModels;
   /** Re-render the settings page. */
   update(): void;
@@ -30,70 +33,100 @@ export function localModelsItems(ctx: LocalModelsItemsContext): SettingGroupItem
       desc: "Summaries, auto-tagging, and ingestion go to this backend instead of Claude. Claude Code sign-in covers chat only. Background tasks (tagging, source enrichment, memory) need an API key or a local model.",
       control: { type: "dropdown", key: "utilityBackend", options: { claude: "Claude", ollama: "Ollama (local)", custom: "OpenAI-compatible endpoint" } },
     },
+    ...utilityModelItems(plugin),
     { name: "Ollama host", desc: "Base URL of your local Ollama server.", control: { type: "text", key: "ollamaHost", placeholder: "http://localhost:11434" } },
     {
       name: "Local chat model",
-      desc: "Choose a detected model, or type one (e.g. llama3.1, qwen2.5). Click Detect to refresh the list.",
+      desc: "Click Detect to list the models your Ollama server has pulled, then choose one. Until then, you can type a model id.",
       render: (setting) => {
-        const models = detected.ollama;
-        if (models && models.length > 0) {
-          setting.addDropdown((dd) => {
-            for (const m of models) dd.addOption(m, m);
-            // Keep the current value selectable even if not in the detected list.
-            if (!models.includes(plugin.settings.ollamaModel)) dd.addOption(plugin.settings.ollamaModel, `${plugin.settings.ollamaModel} (current)`);
-            dd.setValue(plugin.settings.ollamaModel).onChange(async (v) => {
-              plugin.settings.ollamaModel = v;
-              await plugin.saveSettings();
-            });
-          });
-        } else {
-          setting.addText((text) =>
-            text.setValue(plugin.settings.ollamaModel).onChange(async (v) => {
-              plugin.settings.ollamaModel = v.trim() || "llama3.1";
-              await plugin.saveSettings();
-            }),
-          );
-        }
-        setting.addButton((btn) =>
-          btn
-            .setButtonText("Detect")
-            .setTooltip("Query the Ollama server for installed models")
-            .onClick(async () => {
-              await plugin.saveSettings();
-              btn.setButtonText("Detecting…").setDisabled(true);
-              const found = await plugin.router().ollama.listModels();
-              detected.ollama = found;
-              if (found.length === 0) {
-                new Notice("No Ollama models detected. Is `ollama serve` running, and have you pulled a model?");
-              } else {
-                if (!found.includes(plugin.settings.ollamaModel)) {
-                  const first = found[0];
-                  if (first) plugin.settings.ollamaModel = first;
-                  await plugin.saveSettings();
-                }
-                new Notice(`Detected ${found.length} model(s).`);
-              }
-              ctx.update(); // rebuild the row so the dropdown appears/updates
-            }),
-        );
-        // Capability badges per detected model — tools gates the agent; thinking
-        // means the model reasons before answering.
+        const currentHost = (): string => ollamaHostKey(plugin.settings.ollamaHost);
+        let host = currentHost();
+        let request = 0;
+        let text: TextComponent;
+        let dropdown: DropdownComponent;
+        let button: ButtonComponent;
         const capsEl = setting.settingEl.createDiv({ cls: "cc-model-caps setting-item-description" });
-        void (async () => {
-          const listed = detected.ollama ?? [];
-          if (listed.length === 0) return;
-          const ollama = plugin.router().ollama;
-          for (const m of listed) {
-            const caps = await ollama.capabilities(m);
+        const fill = (): void => {
+          const models = detected.ollama?.host === host ? detected.ollama.models : undefined;
+          const current = plugin.settings.ollamaModel;
+          const chat = [...(models ?? [])].filter(([, caps]) => supportsOllamaChat(caps)).map(([id]) => id);
+          if (chat.length) {
+            text.inputEl.remove();
+            dropdown.selectEl.empty();
+            if (!current.trim()) dropdown.addOption("", `${CHOOSE_MODEL}…`);
+            for (const id of mergeDetectedModels(chat, current, ollamaKey)) dropdown.addOption(id, id);
+            dropdown.setValue(current.trim());
+            setting.controlEl.insertBefore(dropdown.selectEl, button.buttonEl);
+          } else {
+            dropdown.selectEl.remove();
+            text.setValue(current);
+            setting.controlEl.insertBefore(text.inputEl, button.buttonEl);
+          }
+          capsEl.empty();
+          for (const [id, caps] of models ?? []) {
+            if (!caps.includes("completion")) continue;
             const tools = caps.includes("tools");
             const thinking = caps.includes("thinking");
             const row = capsEl.createDiv({ cls: "cc-model-caps-row" });
-            row.createSpan({ text: m, cls: "cc-model-caps-name" });
+            row.createSpan({ text: id, cls: "cc-model-caps-name" });
             row.createSpan({ text: `tools ${tools ? "✓" : "✗"}`, cls: tools ? "is-ok" : "is-err" });
             row.createSpan({ text: `thinking ${thinking ? "✓" : "✗"}`, cls: thinking ? "is-ok" : "" });
             if (!tools) row.createSpan({ text: " — chat only, no agent", cls: "setting-item-description" });
           }
-        })();
+        };
+        const syncHost = (): void => {
+          const next = currentHost();
+          if (next === host) return;
+          host = next;
+          request++;
+          button.setButtonText("Detect").setDisabled(false);
+          fill();
+        };
+        setting.addText((component) => {
+          text = component.onChange(async (value) => {
+            plugin.settings.ollamaModel = value.trim();
+            await plugin.saveSettings();
+          });
+        });
+        setting.addDropdown((component) => {
+          dropdown = component.onChange(async (value) => {
+            if (currentHost() !== host) return;
+            plugin.settings.ollamaModel = value;
+            await plugin.saveSettings();
+          });
+        });
+        setting.addButton((component) => {
+          button = component
+            .setButtonText("Detect")
+            .setTooltip("Query the Ollama server for installed models")
+            .onClick(async () => {
+              syncHost();
+              const attempt = ++request;
+              const isCurrent = (): boolean => attempt === request && currentHost() === host;
+              button.setButtonText("Detecting…").setDisabled(true);
+              try {
+                await plugin.saveSettings();
+                if (!isCurrent()) return;
+                const ollama = plugin.router().ollama;
+                const catalog = plugin.modelCatalogs().local;
+                await catalog.refresh();
+                if (!isCurrent()) return;
+                const found = catalog.unavailable() ? [] : catalog.models().map(({ id }) => id);
+                const models = new Map(await Promise.all(found.map(async (id) => [id, await ollama.capabilities(id)] as const)));
+                if (!isCurrent()) return;
+                detected.ollama = { host, models };
+                fill();
+                new Notice(found.length
+                  ? `Detected ${found.length} model(s).`
+                  : "No Ollama models detected. Is `ollama serve` running, and have you pulled a model?");
+              } finally {
+                if (attempt === request) button.setButtonText("Detect").setDisabled(false);
+              }
+            });
+        });
+        fill();
+        const unsubscribe = plugin.onSettingsChanged(syncHost);
+        return () => { request++; unsubscribe(); };
       },
     },
     {
@@ -122,13 +155,23 @@ export function localModelsItems(ctx: LocalModelsItemsContext): SettingGroupItem
       name: "Endpoint model",
       desc: "Choose a model the server exposes, or type its id. Click Detect to refresh the list.",
       render: (setting) => {
+        const identity = () => {
+          const { openaiCompatHost: host, openaiCompatKey: key } = plugin.settings;
+          return () => plugin.settings.openaiCompatHost === host && plugin.settings.openaiCompatKey === key;
+        };
+        if (!detected.endpointCurrent?.()) detected.endpoint = null;
         const models = detected.endpoint;
+        let current = identity();
+        let request = 0;
+        let button: ButtonComponent;
         if (models && models.length > 0) {
           setting.addDropdown((dd) => {
             const merged = mergeDetectedModels(models, plugin.settings.openaiCompatModel);
+            const chosen = plugin.settings.openaiCompatModel.trim();
+            if (!chosen) dd.addOption("", `${CHOOSE_MODEL}…`);
             for (const m of merged) dd.addOption(m, m);
-            const current = plugin.settings.openaiCompatModel.trim() || merged[0] || "";
-            dd.setValue(current).onChange(async (v) => {
+            dd.setValue(chosen).onChange(async (v) => {
+              if (!detected.endpointCurrent?.()) return;
               plugin.settings.openaiCompatModel = v;
               await plugin.saveSettings();
               plugin.refreshViews();
@@ -143,29 +186,42 @@ export function localModelsItems(ctx: LocalModelsItemsContext): SettingGroupItem
             }),
           );
         }
-        setting.addButton((btn) =>
-          btn
+        setting.addButton((btn) => {
+          button = btn
             .setButtonText("Detect")
             .setTooltip("Query the endpoint for the models it serves")
             .onClick(async () => {
-              await plugin.saveSettings();
+              const attempt = ++request;
+              const valid = () => attempt === request && current();
               btn.setButtonText("Detecting…").setDisabled(true);
-              const found = await plugin.router().openaiCompat.listModels();
-              detected.endpoint = found;
-              if (found.length === 0) {
-                new Notice("No models detected. Check the endpoint host, and that the server has a model loaded.");
-              } else {
-                if (!found.includes(plugin.settings.openaiCompatModel)) {
-                  const first = found[0];
-                  if (first) plugin.settings.openaiCompatModel = first;
-                  await plugin.saveSettings();
-                }
-                new Notice(`Detected ${found.length} model(s).`);
+              try {
+                await plugin.saveSettings();
+                if (!valid()) return;
+                const catalog = plugin.modelCatalogs().custom;
+                await catalog.refresh();
+                if (!valid()) return;
+                const found = catalog.unavailable() ? [] : catalog.models().map(({ id }) => id);
+                detected.endpoint = found;
+                detected.endpointCurrent = current;
+                new Notice(found.length ? `Detected ${found.length} model(s).` :
+                  "No models detected. Check the endpoint host, and that the server has a model loaded.");
+                plugin.refreshViews();
+                ctx.update();
+              } finally {
+                if (attempt === request) btn.setButtonText("Detect").setDisabled(false);
               }
-              plugin.refreshViews();
-              ctx.update();
-            }),
-        );
+            });
+        });
+        const unsubscribe = plugin.onSettingsChanged(() => {
+          if (current()) return;
+          current = identity();
+          request++;
+          button.setButtonText("Detect").setDisabled(false);
+          detected.endpoint = null;
+          delete detected.endpointCurrent;
+          if (models?.length) ctx.update();
+        });
+        return () => { request++; unsubscribe(); };
       },
     },
     {

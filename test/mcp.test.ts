@@ -7,8 +7,7 @@ import {
   isNotification,
   RPC,
   MCP_PROTOCOL_VERSION,
-  negotiateProtocolVersion,
-  SUPPORTED_PROTOCOL_VERSIONS,
+  MCP_META,
   type JsonRpcRequest,
   type McpToolDef,
   type ResourceProvider,
@@ -25,6 +24,10 @@ function ctx(call?: (name: string, args: Record<string, unknown>) => Promise<str
   };
 }
 
+/** A result as the wire carries it: complete, and naming the server. */
+const complete = (result: object) => ({ resultType: "complete", ...result, _meta: { [MCP_META.serverInfo]: { name: "obsidian-vault", version: "0.2.0" } } });
+const uncached = { ttlMs: 0, cacheScope: "private" };
+
 describe("validateRequest", () => {
   it("rejects non-objects", () => {
     expect(validateRequest(null).error?.code).toBe(RPC.INVALID_REQUEST);
@@ -34,30 +37,29 @@ describe("validateRequest", () => {
     expect(validateRequest({ jsonrpc: "1.0", method: "x" }).error).toBeDefined();
     expect(validateRequest({ jsonrpc: "2.0" }).error).toBeDefined();
   });
+  it("rejects a batch and an id that is null or not a string or number", () => {
+    expect(validateRequest([{ jsonrpc: "2.0", id: 1, method: "tools/list" }]).error?.code).toBe(RPC.INVALID_REQUEST);
+    expect(validateRequest({ jsonrpc: "2.0", id: null, method: "tools/list" }).error?.code).toBe(RPC.INVALID_REQUEST);
+    expect(validateRequest({ jsonrpc: "2.0", id: {}, method: "tools/list" }).error?.code).toBe(RPC.INVALID_REQUEST);
+  });
   it("accepts a valid request", () => {
-    const { req, error } = validateRequest({ jsonrpc: "2.0", id: 1, method: "ping" });
+    const { req, error } = validateRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     expect(error).toBeUndefined();
-    expect(req?.method).toBe("ping");
+    expect(req?.method).toBe("tools/list");
   });
 });
 
 describe("isNotification", () => {
-  it("is true when id is absent or null", () => {
+  it("is true when id is absent", () => {
     expect(isNotification({ jsonrpc: "2.0", method: "x" } as JsonRpcRequest)).toBe(true);
-    expect(isNotification({ jsonrpc: "2.0", id: null, method: "x" })).toBe(true);
     expect(isNotification({ jsonrpc: "2.0", id: 1, method: "x" })).toBe(false);
   });
 });
 
 describe("handleRpc", () => {
-  it("initialize returns protocol version and serverInfo", async () => {
-    const r = await handleRpc({ jsonrpc: "2.0", id: 1, method: "initialize" }, ctx());
-    expect(r?.result).toMatchObject({ protocolVersion: MCP_PROTOCOL_VERSION, serverInfo: { name: "obsidian-vault" } });
-  });
-
   it("tools/list returns the registry", async () => {
     const r = await handleRpc({ jsonrpc: "2.0", id: 2, method: "tools/list" }, ctx());
-    expect(r?.result).toEqual({ tools });
+    expect(r?.result).toEqual(complete({ tools, ...uncached }));
   });
 
   it("tools/call invokes the handler and wraps text content", async () => {
@@ -70,9 +72,9 @@ describe("handleRpc", () => {
     expect(r?.error?.code).toBe(RPC.INVALID_PARAMS);
   });
 
-  it("tools/call on an unknown tool is method-not-found", async () => {
+  it("tools/call on an unknown tool is invalid params", async () => {
     const r = await handleRpc({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "nope" } }, ctx());
-    expect(r?.error?.code).toBe(RPC.METHOD_NOT_FOUND);
+    expect(r?.error?.code).toBe(RPC.INVALID_PARAMS);
   });
 
   it("tool handler errors become isError content (not protocol errors)", async () => {
@@ -90,14 +92,14 @@ describe("handleRpc", () => {
     const typed: McpToolDef[] = [{ name: "list_recent", description: "recent", inputSchema: { type: "object", properties: { limit: { type: "number" } } } }];
     const run = { ...ctx(async () => { ran = true; return "ran"; }), tools: typed };
     const wrongType = await handleRpc({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "list_recent", arguments: { limit: "mcpeval" } } }, run);
-    expect(wrongType?.result).toEqual({ isError: true, content: [{ type: "text", text: "Invalid arguments for list_recent: limit must be a number." }] });
+    expect(wrongType?.result).toEqual(complete({ isError: true, content: [{ type: "text", text: "Invalid arguments for list_recent: limit must be a number." }] }));
     const notAnObject = await handleRpc({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "list_recent", arguments: ["x"] } }, run);
-    expect(notAnObject?.result).toEqual({ isError: true, content: [{ type: "text", text: "Invalid arguments for list_recent: arguments must be an object." }] });
+    expect(notAnObject?.result).toEqual(complete({ isError: true, content: [{ type: "text", text: "Invalid arguments for list_recent: arguments must be an object." }] }));
     expect(ran).toBe(false);
   });
 
-  it("the initialized notification yields no response", async () => {
-    const r = await handleRpc({ jsonrpc: "2.0", method: "notifications/initialized" }, ctx());
+  it("a notification yields no response", async () => {
+    const r = await handleRpc({ jsonrpc: "2.0", method: "notifications/cancelled" }, ctx());
     expect(r).toBeNull();
   });
 
@@ -105,38 +107,22 @@ describe("handleRpc", () => {
     const r = await handleRpc({ jsonrpc: "2.0", id: 7, method: "frobnicate" }, ctx());
     expect(r?.error?.code).toBe(RPC.METHOD_NOT_FOUND);
   });
-
-  it("ping returns an empty result", async () => {
-    const r = await handleRpc({ jsonrpc: "2.0", id: 8, method: "ping" }, ctx());
-    expect(r?.result).toEqual({});
-  });
 });
 
 describe("ok/err helpers", () => {
-  it("default null id when missing", () => {
-    expect(ok(undefined, { a: 1 })).toEqual({ jsonrpc: "2.0", id: null, result: { a: 1 } });
-    expect(err(undefined, RPC.INTERNAL_ERROR, "x").error?.code).toBe(RPC.INTERNAL_ERROR);
+  it("echo the request id and leave it out of an error that has none", () => {
+    expect(ok(1, { a: 1 })).toEqual({ jsonrpc: "2.0", id: 1, result: { a: 1 } });
+    expect(err(1, RPC.INTERNAL_ERROR, "x")).toMatchObject({ id: 1, error: { code: RPC.INTERNAL_ERROR } });
+    expect(err(undefined, RPC.PARSE_ERROR, "x")).not.toHaveProperty("id");
   });
 });
 
-describe("protocol version negotiation", () => {
-  it("echoes a supported requested version and falls back to the latest otherwise", () => {
-    expect(negotiateProtocolVersion("2024-11-05")).toBe("2024-11-05");
-    expect(negotiateProtocolVersion("2025-03-26")).toBe("2025-03-26");
-    expect(negotiateProtocolVersion("1999-01-01")).toBe(MCP_PROTOCOL_VERSION);
-    expect(negotiateProtocolVersion(undefined)).toBe(MCP_PROTOCOL_VERSION);
-    expect(SUPPORTED_PROTOCOL_VERSIONS[0]).toBe(MCP_PROTOCOL_VERSION);
-  });
-
-  it("initialize negotiates from params.protocolVersion", async () => {
-    const r = await handleRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } }, ctx());
-    expect((r?.result as { protocolVersion: string }).protocolVersion).toBe("2024-11-05");
-  });
-
+describe("server/discover", () => {
   it("advertises resources and prompts only when providers are wired", async () => {
-    const bare = await handleRpc({ jsonrpc: "2.0", id: 1, method: "initialize" }, ctx());
+    const bare = await handleRpc({ jsonrpc: "2.0", id: 1, method: "server/discover" }, ctx());
+    expect(bare?.result).toMatchObject({ supportedVersions: [MCP_PROTOCOL_VERSION] });
     expect((bare?.result as { capabilities: Record<string, unknown> }).capabilities).toEqual({ tools: { listChanged: false } });
-    const full = await handleRpc({ jsonrpc: "2.0", id: 1, method: "initialize" }, { ...ctx(), resources: resourcesStub(), prompts: promptsStub() });
+    const full = await handleRpc({ jsonrpc: "2.0", id: 1, method: "server/discover" }, { ...ctx(), resources: resourcesStub(), prompts: promptsStub() });
     expect((full?.result as { capabilities: Record<string, unknown> }).capabilities).toEqual({
       tools: { listChanged: false },
       resources: { subscribe: false, listChanged: false },
@@ -175,29 +161,29 @@ describe("resources", () => {
 
   it("lists with a cursor and pages through it", async () => {
     const first = await handleRpc({ jsonrpc: "2.0", id: 1, method: "resources/list" }, full());
-    expect(first?.result).toEqual({ resources: [{ uri: "obsidian://vault/A.md", name: "A", mimeType: "text/markdown" }], nextCursor: "page2" });
+    expect(first?.result).toEqual(complete({ resources: [{ uri: "obsidian://vault/A.md", name: "A", mimeType: "text/markdown" }], nextCursor: "page2", ...uncached }));
     const second = await handleRpc({ jsonrpc: "2.0", id: 2, method: "resources/list", params: { cursor: "page2" } }, full());
-    expect(second?.result).toEqual({ resources: [{ uri: "obsidian://vault/B.md", name: "B" }] });
+    expect(second?.result).toEqual(complete({ resources: [{ uri: "obsidian://vault/B.md", name: "B" }], ...uncached }));
   });
 
   it("lists templates", async () => {
     const r = await handleRpc({ jsonrpc: "2.0", id: 1, method: "resources/templates/list" }, full());
-    expect(r?.result).toEqual({ resourceTemplates: [{ uriTemplate: "obsidian://vault/{path}", name: "note", mimeType: "text/markdown" }] });
+    expect(r?.result).toEqual(complete({ resourceTemplates: [{ uriTemplate: "obsidian://vault/{path}", name: "note", mimeType: "text/markdown" }], ...uncached }));
   });
 
-  it("reads a resource and reports a missing one with -32002", async () => {
+  it("reads a resource and reports a missing one with -32602", async () => {
     const ok = await handleRpc({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: "obsidian://vault/A.md" } }, full());
-    expect(ok?.result).toEqual({ contents: [{ uri: "obsidian://vault/A.md", mimeType: "text/markdown", text: "# A" }] });
+    expect(ok?.result).toEqual(complete({ contents: [{ uri: "obsidian://vault/A.md", mimeType: "text/markdown", text: "# A" }], ...uncached }));
     const missing = await handleRpc({ jsonrpc: "2.0", id: 2, method: "resources/read", params: { uri: "obsidian://vault/Z.md" } }, full());
-    expect(missing?.error?.code).toBe(RPC.RESOURCE_NOT_FOUND);
+    expect(missing?.error).toMatchObject({ code: -32602, data: { uri: "obsidian://vault/Z.md" } });
     const bad = await handleRpc({ jsonrpc: "2.0", id: 3, method: "resources/read" }, full());
     expect(bad?.error?.code).toBe(RPC.INVALID_PARAMS);
   });
 
   it("answers empty when no provider is wired", async () => {
-    expect((await handleRpc({ jsonrpc: "2.0", id: 1, method: "resources/list" }, ctx()))?.result).toEqual({ resources: [] });
-    expect((await handleRpc({ jsonrpc: "2.0", id: 1, method: "resources/templates/list" }, ctx()))?.result).toEqual({ resourceTemplates: [] });
-    expect((await handleRpc({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: "x" } }, ctx()))?.error?.code).toBe(RPC.RESOURCE_NOT_FOUND);
+    expect((await handleRpc({ jsonrpc: "2.0", id: 1, method: "resources/list" }, ctx()))?.result).toEqual(complete({ resources: [], ...uncached }));
+    expect((await handleRpc({ jsonrpc: "2.0", id: 1, method: "resources/templates/list" }, ctx()))?.result).toEqual(complete({ resourceTemplates: [], ...uncached }));
+    expect((await handleRpc({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: "x" } }, ctx()))?.error?.code).toBe(RPC.INVALID_PARAMS);
   });
 });
 
@@ -206,12 +192,12 @@ describe("prompts", () => {
 
   it("lists prompts", async () => {
     const r = await handleRpc({ jsonrpc: "2.0", id: 1, method: "prompts/list" }, full());
-    expect(r?.result).toEqual({ prompts: [{ name: "daily-rollup", title: "Daily rollup", arguments: [{ name: "focus", required: false }] }] });
+    expect(r?.result).toEqual(complete({ prompts: [{ name: "daily-rollup", title: "Daily rollup", arguments: [{ name: "focus", required: false }] }], ...uncached }));
   });
 
   it("gets a prompt with string arguments and rejects an unknown name", async () => {
     const r = await handleRpc({ jsonrpc: "2.0", id: 1, method: "prompts/get", params: { name: "daily-rollup", arguments: { focus: "meetings" } } }, full());
-    expect(r?.result).toEqual({ description: "Rollup", messages: [{ role: "user", content: { type: "text", text: "Roll up meetings" } }] });
+    expect(r?.result).toEqual(complete({ description: "Rollup", messages: [{ role: "user", content: { type: "text", text: "Roll up meetings" } }] }));
     const missing = await handleRpc({ jsonrpc: "2.0", id: 2, method: "prompts/get", params: { name: "nope" } }, full());
     expect(missing?.error?.code).toBe(RPC.INVALID_PARAMS);
     const noName = await handleRpc({ jsonrpc: "2.0", id: 3, method: "prompts/get", params: {} }, full());
@@ -219,6 +205,6 @@ describe("prompts", () => {
   });
 
   it("answers empty when no provider is wired", async () => {
-    expect((await handleRpc({ jsonrpc: "2.0", id: 1, method: "prompts/list" }, ctx()))?.result).toEqual({ prompts: [] });
+    expect((await handleRpc({ jsonrpc: "2.0", id: 1, method: "prompts/list" }, ctx()))?.result).toEqual(complete({ prompts: [], ...uncached }));
   });
 });

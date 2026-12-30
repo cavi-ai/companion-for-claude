@@ -39,7 +39,7 @@ function fields(yaml: string): Array<{ key: string; offset: number }> {
 }
 
 /** Update root fields using YAML token boundaries; nested values and unchanged text remain intact. */
-class SourceYamlDocument {
+export class YamlPropertiesDocument {
   private readonly updates = new Map<string, unknown>();
   constructor(private readonly yaml: string, private readonly original: Record<string, unknown>) {}
   set(key: string, value: unknown): void {
@@ -78,7 +78,7 @@ export interface PreparedSourceMarkdown {
   body: string;
   eol: "\n" | "\r\n";
   bom: string;
-  document: SourceYamlDocument;
+  document: YamlPropertiesDocument;
   content: string;
 }
 
@@ -86,7 +86,8 @@ const STRING_FIELDS = new Set(["title", "summary", "description", "author", "sit
 
 /** Only repair scalar punctuation and list indentation whose meaning is unambiguous. */
 function repairYaml(yaml: string): string {
-  return yaml.replace(/^\t+(?=- )/gm, (tabs) => "  ".repeat(tabs.length)).replace(
+  return yaml.replace(/^(author|authors|channel):[ \t]+(@\w+)(?=[ \t]*(?:#|$))/gm, '$1: "$2"')
+    .replace(/^\t+(?=- )/gm, (tabs) => "  ".repeat(tabs.length)).replace(
     /^(\w+):[ \t]+([^\n\r]+)$/gm,
     (line: string, key: string, value: string) => STRING_FIELDS.has(key)
       && !['"', "'", "[", "]", "{", "|", ">", "!", "&", "*"].includes(value[0] ?? "") && !value.includes("#") && /:\s/.test(value)
@@ -135,6 +136,6 @@ export function prepareSourceMarkdown(content: string): PreparedSourceMarkdown {
       throw new SourcePropertiesError("the opening block has no closing --- delimiter");
     }
   }
-  const prepared = { properties, body, eol, bom, document: new SourceYamlDocument(yaml, { ...properties }) };
+  const prepared = { properties, body, eol, bom, document: new YamlPropertiesDocument(yaml, { ...properties }) };
   return { ...prepared, content: renderSourceMarkdown(prepared) };
 }

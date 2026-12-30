@@ -3,8 +3,8 @@
 // orchestration — the provider stream and tool executor are injected, so the
 // whole loop unit-tests with fakes (no Obsidian, no network).
 
-import type { StreamHandlers, ToolTraceEntry } from "../types";
-import type { ApiMessage, CompletionRequest, ContentBlock, ToolResultBlock, ToolUseBlock } from "../providers/types";
+import type { RefusalDetails, StreamHandlers, ToolTraceEntry } from "../types";
+import type { ApiMessage, AssistantMessage, CompletionRequest, ContentBlock, ToolResultBlock, ToolUseBlock } from "../providers/types";
 import { buildHandoffPacket, formatHandoff } from "./handoff";
 
 export interface AgentTurnDeps {
@@ -24,6 +24,8 @@ export interface AgentTurnDeps {
 export interface AgentTurnHandlers {
   onText(delta: string): void;
   onThinking?(delta: string): void;
+  /** A short note on what the turn is doing, between tool calls. */
+  onProgress?(note: string): void;
   onUsage?: StreamHandlers["onUsage"];
   onTruncated?(): void;
   /** A tool call is about to run (render its chip). */
@@ -43,6 +45,8 @@ export interface AgentTurnResult {
   capped?: boolean;
   /** Compact record of what a capped turn already did — resumes unfinished work. */
   handoff?: string;
+  /** Set when the model declined; `text` keeps what it streamed first. */
+  refusal?: RefusalDetails;
   error?: Error;
 }
 
@@ -60,7 +64,7 @@ const RESULT_PREVIEW_MAX = 400;
 const SUMMARY_KEYS = ["query", "path", "title", "field", "value", "url", "project"] as const;
 
 /** Let the turn settle on Stop even when a provider or tool ignores its signal. */
-async function awaitOrAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<{ aborted: true } | { aborted: false; value: T }> {
+export async function awaitOrAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<{ aborted: true } | { aborted: false; value: T }> {
   if (!signal) return { aborted: false, value: await work };
   if (signal.aborted) return { aborted: true };
   return new Promise((resolve, reject) => {
@@ -102,26 +106,52 @@ export async function runAgentTurn(deps: AgentTurnDeps, req: CompletionRequest, 
     let text = "";
     let stopReason: string | undefined;
     let error: Error | undefined;
+    let refusal: RefusalDetails | undefined;
+    let message: AssistantMessage | undefined;
     const toolUses: ToolUseBlock[] = [];
+    let afterServerTool = false;
     const streamed = await awaitOrAbort(deps.stream(
       { ...req, messages },
       {
         onText: (delta) => {
           if (deps.signal?.aborted) return;
-          text += delta;
-          handlers.onText(delta);
+          // Text after a provider-run tool starts a new paragraph, as it does after a client tool.
+          const added = afterServerTool && text.trim() ? `\n\n${delta}` : delta;
+          afterServerTool = false;
+          text += added;
+          handlers.onText(added);
+        },
+        onServerTool: ({ call, result }) => {
+          if (deps.signal?.aborted) return;
+          if (!result) {
+            handlers.onToolStart?.(call);
+            return;
+          }
+          afterServerTool = true;
+          handlers.onToolResult?.(call, result);
+          trace.push(toTraceEntry(call, result));
         },
         ...(handlers.onThinking ? { onThinking: (d: string) => handlers.onThinking?.(d) } : {}),
+        onProgress: (note) => handlers.onProgress?.(note),
         ...(handlers.onUsage ? { onUsage: (u: Parameters<NonNullable<StreamHandlers["onUsage"]>>[0]) => handlers.onUsage?.(u) } : {}),
         ...(handlers.onTruncated ? { onTruncated: () => handlers.onTruncated?.() } : {}),
         onToolUse: (block) => { if (!deps.signal?.aborted) toolUses.push(block); },
+        onMessage: (finished) => (message = finished),
         onStopReason: (reason) => (stopReason = reason),
+        onRefusal: (details) => (refusal = details),
         onError: (err) => (error = err),
       },
     ), deps.signal);
     segments.push(text);
     if (streamed.aborted || deps.signal?.aborted) return { text: joined(), trace, aborted: true };
     if (error) return { text: joined(), trace, error };
+    // Tool calls streamed before a refusal are incomplete work and never run.
+    if (refusal) return { text: joined(), trace, refusal };
+    // The provider paused a long run of its own tools: it goes on from its reply, sent back as it is.
+    if (stopReason === "pause_turn" && message) {
+      messages.push({ role: "assistant", content: message.content });
+      continue;
+    }
     if (stopReason !== "tool_use" || toolUses.length === 0) return { text: joined(), trace };
 
     // Execute the requested tools in arrival order and build the next exchange.
@@ -146,18 +176,22 @@ export async function runAgentTurn(deps: AgentTurnDeps, req: CompletionRequest, 
     }
     if (deps.signal?.aborted) return { text: joined(), trace, aborted: true };
 
-    const assistantBlocks: ContentBlock[] = [
-      ...(text.trim().length > 0 ? [{ type: "text", text } as ContentBlock] : []),
-      // Strip local-only fields (parseError) — the API rejects unknown keys.
-      ...toolUses.map(({ type, id, name, input }) => ({ type, id, name, input })),
-    ];
-    messages.push({ role: "assistant", content: assistantBlocks });
+    // A finished message goes back unchanged: its thinking blocks are only valid that way.
+    messages.push({ role: "assistant", content: message?.content ?? replyBlocks(text, toolUses) });
     messages.push({ role: "user", content: results });
   }
 
   const handoff = formatHandoff(buildHandoffPacket(trace, deps.maxIterations));
   handlers.onNotice?.(`Stopped after ${deps.maxIterations} tool iterations — press Continue below to pick up where it left off.`);
   return { text: joined(), trace, capped: true, handoff };
+}
+
+/** The reply of a provider that reports no finished message; local-only fields (parseError) are left out. */
+function replyBlocks(text: string, toolUses: ToolUseBlock[]): ContentBlock[] {
+  return [
+    ...(text.trim().length > 0 ? [{ type: "text", text } as ContentBlock] : []),
+    ...toolUses.map(({ type, id, name, input }) => ({ type, id, name, input })),
+  ];
 }
 
 export function toTraceEntry(block: ToolUseBlock, result: ToolResultBlock): ToolTraceEntry {

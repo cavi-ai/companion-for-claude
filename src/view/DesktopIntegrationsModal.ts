@@ -1,5 +1,7 @@
 import { App, Modal } from "obsidian";
-import { CLI_HOSTS, CLI_HOST_CONFIG_FILES, CLI_HOST_LABELS, type CliHost } from "../integrations/cliHosts";
+import type { CliHost } from "../integrations/cliHosts";
+import { NODE_MISSING, type AgentInstallPreview, type ConfirmAgentInstall, type InstallerHost } from "../integrations/agentInstaller";
+import { bridgeHosts, installerHosts, type InstallerHostRecord } from "../integrations/hosts";
 import type { DesktopIntegrationViewState } from "../integrations/desktopCoordinator";
 import { OBSIDIAN_CLI_UNREACHABLE, obsidianCliInstallHint, type DesktopPlatform, type ProbeResult } from "../integrations/desktop";
 import type { GlobalSkillHostId } from "../integrations/skillTemplate";
@@ -11,10 +13,13 @@ export interface DesktopIntegrationsController {
   setupClaudeCode(confirm: () => Promise<boolean>): Promise<void>;
   connectClaudeDesktop(confirm: () => Promise<boolean>): Promise<void>;
   connectCliHost(host: CliHost, confirm: () => Promise<boolean>): Promise<void>;
+  installAgent?(host: InstallerHost, confirm: ConfirmAgentInstall): Promise<void>;
   installVaultSkill?(hostIds?: readonly GlobalSkillHostId[]): Promise<void>;
   openTerminal(): Promise<void>;
   dispose(): void;
 }
+
+export type DesktopIntegrationConfirmationTarget = "claude-code" | "claude-desktop" | CliHost | `preview-${InstallerHost}` | `install-${InstallerHost}`;
 
 export interface DesktopIntegrationsModalDependencies {
   controller: DesktopIntegrationsController;
@@ -23,7 +28,7 @@ export interface DesktopIntegrationsModalDependencies {
   openBridgeSettings(): void;
   /** Opens Obsidian's own General settings, where the CLI switch lives. */
   openObsidianCliSettings(): void;
-  confirm(target: "claude-code" | "claude-desktop" | CliHost, message: string): Promise<boolean>;
+  confirm(target: DesktopIntegrationConfirmationTarget, message: string): Promise<boolean>;
   claudeDesktopConfigPath?: string;
   platform: DesktopPlatform;
   closed?(): void;
@@ -36,9 +41,15 @@ function probeLabel(probe: ProbeResult): string {
 }
 
 const CLAUDE_CODE_DISCLOSURE = "For this vault only: adds cavi-ai/plugins when Claude Code does not know it, installs or enables obsidian-agent@cavi-ai in the vault's .claude/settings.json, and registers Companion's loopback vault tools (obsidian-vault) in the vault's .mcp.json when the MCP bridge is on. Nothing is written to Claude Code's user settings.";
-const CLAUDE_DESKTOP_DISCLOSURE = "Enables Companion's read-only loopback bridge, saves its address and token to a file only your user account can read, and opens the Obsidian vault extension in Claude Desktop to install. Replaces the obsidian-vault entry earlier versions wrote to Claude Desktop's configuration. Calling a vault tool opens Obsidian when it is closed.";
-const cliHostDisclosure = (host: CliHost): string =>
-  `Enables Companion's read-only loopback bridge, saves its address and token to a file only your user account can read, writes a small connector beside it, and registers that connector as obsidian-vault in this vault's ${CLI_HOST_CONFIG_FILES[host].join("/")}, never ${CLI_HOST_LABELS[host]}'s user config.${host === "codex" ? " Codex loads it once you trust the vault folder." : ""} Runs with Node.js; calling a vault tool opens Obsidian when it is closed.`;
+const CLAUDE_DESKTOP_DISCLOSURE = "Enables Companion's read-only loopback bridge, saves its address and token to a file only your user account can read, and opens the Obsidian vault extension in Claude Desktop to install. Calling a vault tool opens Obsidian when it is closed.";
+type BridgeHost = ReturnType<typeof bridgeHosts>[number];
+const cliHostDisclosure = ({ label, bridge }: BridgeHost): string =>
+  `Enables Companion's read-only loopback bridge, saves its address and token to a file only your user account can read, writes a small connector beside it, and registers that connector as obsidian-vault in this vault's ${bridge.configFile.join("/")}, never ${label}'s user config.${bridge.note ? ` ${bridge.note}` : ""} Runs with Node.js; calling a vault tool opens Obsidian when it is closed.`;
+
+const AGENT_INSTALL_DISCLOSURE = "Companion downloads obsidian-agent from GitHub. You approve running the installer preview, then review the files before applying the installation.";
+const installVerb = ({ install }: InstallerHostRecord): string => (install.note ? "Stage" : "Install");
+const installPreviewText = ({ label, install }: InstallerHostRecord, preview: AgentInstallPreview): string =>
+  `The obsidian-agent ${preview.release.tag} installer writes ${preview.files.length} files for ${label} under ${preview.destination}: ${preview.files.join(", ")}.${install.note ? ` ${install.note}` : ""}`;
 
 export class DesktopIntegrationsModal extends Modal {
   private unsubscribe: (() => void) | null = null;
@@ -150,10 +161,12 @@ export class DesktopIntegrationsModal extends Modal {
     });
 
     const agents = root.createEl("section", { cls: "cc-desktop-integration-card" });
-    agents.createEl("h3", { text: "Codex and Antigravity" });
-    agents.createEl("p", { text: "Gives the Codex and Antigravity command-line agents Companion's vault tools." });
-    for (const host of CLI_HOSTS) {
-      const label = CLI_HOST_LABELS[host];
+    const hosts = bridgeHosts();
+    const hostNames = hosts.map((entry) => entry.label).join(" and ");
+    agents.createEl("h3", { text: hostNames });
+    agents.createEl("p", { text: `Gives the ${hostNames} command-line agents Companion's vault tools.` });
+    for (const record of hosts) {
+      const { label, bridge: { host } } = record;
       const entry = state.hosts?.find((candidate) => candidate.host === host);
       if (entry) {
         agents.createDiv({
@@ -163,8 +176,29 @@ export class DesktopIntegrationsModal extends Modal {
       }
       if (entry?.probe.available) {
         this.action(agents, entry.registered ? `Reconnect ${label}` : `Connect ${label}`, state.status === "loading" && state.operation === host, () => {
-          this.connectHost(host);
+          this.connectHost(record);
         });
+      }
+    }
+
+    if (this.deps.controller.installAgent && state.agentInstalls) {
+      const { node, hosts: detected } = state.agentInstalls;
+      const install = root.createEl("section", { cls: "cc-desktop-integration-card" });
+      install.createEl("h3", { text: "obsidian-agent in other agents" });
+      install.createEl("p", { cls: "cc-desktop-integration-disclosure", text: AGENT_INSTALL_DISCLOSURE });
+      if (!node) install.createDiv({ cls: "cc-desktop-integration-state is-needed", text: NODE_MISSING });
+      for (const record of installerHosts()) {
+        const { host } = record.install;
+        const { version, installed, agentVersion } = detected.find((entry) => entry.host === host) ?? {};
+        const cliStatus = version ? `CLI ${version}` : "CLI not found";
+        const done = installed ? ` · obsidian-agent ${agentVersion ? `${agentVersion} ` : ""}${record.install.note ? "staged" : "installed"}` : "";
+        install.createDiv({
+          cls: `cc-desktop-integration-state ${done ? "is-ready" : ""}`.trim(),
+          text: `${record.label} installer · ${cliStatus}${done}`,
+        });
+        if (version && node) {
+          this.action(install, `${installVerb(record)} for ${record.label}`, state.status === "loading" && state.operation === `install-${host}`, () => this.installAgent(record));
+        }
       }
     }
 
@@ -215,7 +249,11 @@ export class DesktopIntegrationsModal extends Modal {
         });
       } else if (state.error.recovery === "retry-codex" || state.error.recovery === "retry-agy") {
         const host: CliHost = state.error.recovery === "retry-codex" ? "codex" : "agy";
-        this.action(error, `Retry ${CLI_HOST_LABELS[host]}`, false, () => this.connectHost(host));
+        const record = hosts.find((entry) => entry.bridge.host === host);
+        if (record) this.action(error, `Retry ${record.label}`, false, () => this.connectHost(record));
+      } else if (state.error.recovery.startsWith("retry-install-")) {
+        const record = installerHosts().find((entry) => state.error?.recovery === `retry-install-${entry.install.host}`);
+        if (record) this.action(error, `Retry ${record.label}`, false, () => this.installAgent(record));
       } else if (state.error.recovery === "retry-vault-skill") {
         this.action(error, "Retry vault skill", false, () => {
           void this.deps.controller.installVaultSkill?.();
@@ -228,8 +266,20 @@ export class DesktopIntegrationsModal extends Modal {
     }
   }
 
-  private connectHost(host: CliHost): void {
-    void this.deps.controller.connectCliHost(host, () => this.deps.confirm(host, cliHostDisclosure(host)));
+  private connectHost(record: BridgeHost): void {
+    const { host } = record.bridge;
+    void this.deps.controller.connectCliHost(host, () => this.deps.confirm(host, cliHostDisclosure(record)));
+  }
+
+  private installAgent(record: InstallerHostRecord): void {
+    const { host } = record.install;
+    void this.deps.controller.installAgent?.(host, (step) => {
+      if (step.phase === "preview") {
+        const { tag, commit } = step.release;
+        return this.deps.confirm(`preview-${host}`, `The cavi-ai/obsidian-agent ${tag} installer (${commit.slice(0, 12)}) will run with your user permissions to list the files it would write for ${record.label}.`);
+      }
+      return this.deps.confirm(`install-${host}`, installPreviewText(record, step.preview));
+    });
   }
 
   private action(parent: HTMLElement, label: string, disabled: boolean, action: () => void): HTMLButtonElement {

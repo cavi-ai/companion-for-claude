@@ -4,14 +4,14 @@ import { ActivityStore } from "../src/activity/store";
 import { ChatView } from "../src/view/ChatView";
 import { DEFAULT_SETTINGS } from "../src/types";
 import type ClaudeCompanionPlugin from "../src/main";
-import { curatedModels } from "./fakes/curatedModels";
+import { CHOSEN_MODEL, noPrices, reportedCatalogs } from "./fakes/modelCatalogs";
 
 function pluginStub(): ClaudeCompanionPlugin {
   return {
     settings: structuredClone(DEFAULT_SETTINGS),
-    claudeModels: curatedModels,
+    modelCatalogs: reportedCatalogs, modelPrices: noPrices,
     router: () => ({
-      chatProvider: () => ({ provider: { id: "anthropic" }, model: DEFAULT_SETTINGS.model }),
+      chatProvider: () => ({ provider: { id: "anthropic" }, model: CHOSEN_MODEL }),
       chatCapabilities: () => ({ agentActions: true, claudeControls: true, metered: true, local: false, cli: false }),
     }),
   } as unknown as ClaudeCompanionPlugin;
@@ -55,7 +55,7 @@ describe("mobile chat interactions", () => {
 
   it("opens the configured model choices in the same touch-safe surface", () => {
     const view = new ChatView(new WorkspaceLeaf(new App()), pluginStub());
-    (view as unknown as { controls: { model: string } }).controls = { model: DEFAULT_SETTINGS.model };
+    (view as unknown as { controls: { model: string } }).controls = { model: CHOSEN_MODEL };
 
     (view as unknown as { openModelMenu(): void }).openModelMenu();
 
@@ -121,11 +121,11 @@ describe("mobile chat interactions", () => {
   it("does not repeat the Claude Code backend in the model label", () => {
     const plugin = pluginStub();
     plugin.router = () => ({
-      chatProvider: () => ({ provider: { id: "claude-cli" }, model: DEFAULT_SETTINGS.model }),
+      chatProvider: () => ({ provider: { id: "claude-cli" }, model: CHOSEN_MODEL }),
       chatCapabilities: () => ({ agentActions: true, claudeControls: false, metered: false, local: false, cli: true }),
     }) as unknown as ClaudeCompanionPlugin["router"];
     const view = new ChatView(new WorkspaceLeaf(new App()), plugin);
-    (view as unknown as { controls: { model: string }; modelLabelEl: FakeElement }).controls = { model: DEFAULT_SETTINGS.model };
+    (view as unknown as { controls: { model: string }; modelLabelEl: FakeElement }).controls = { model: CHOSEN_MODEL };
     (view as unknown as { modelLabelEl: FakeElement }).modelLabelEl = new FakeElement();
 
     view.refreshModelLabel();

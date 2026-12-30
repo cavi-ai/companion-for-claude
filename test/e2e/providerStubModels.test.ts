@@ -8,7 +8,7 @@ test("provider stub serves the model list without counting it or spending a repl
   try {
     const models = await fetch(`http://127.0.0.1:${port}/v1/models?limit=1000`);
     expect(models.status).toBe(200);
-    expect(await models.json()).toEqual({ data: [], has_more: false });
+    expect(await models.json()).toMatchObject({ has_more: false, data: expect.arrayContaining([expect.objectContaining({ display_name: expect.any(String) })]) });
     expect(state.requests).toBe(0);
     expect(state.served).toBe(0);
     const chat = await fetch(`http://127.0.0.1:${port}/v1/messages`, { method: "POST", body: JSON.stringify({ messages: [] }) });

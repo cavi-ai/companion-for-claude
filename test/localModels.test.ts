@@ -1,5 +1,27 @@
 import { describe, it, expect } from "vitest";
-import { mergeDetectedModels } from "../src/providers/localModels";
+import { distinctModels, mergeDetectedModels, ollamaKey } from "../src/providers/localModels";
+
+describe("Ollama detection", () => {
+  it("preserves tagged variants and ports and uses the saved spelling once", () => {
+    const name = "example.test:8080/org/model";
+    expect(mergeDetectedModels([name, name + ":latest", name + ":4b"], name + ":latest", ollamaKey))
+      .toEqual([name + ":latest", name + ":4b"]);
+  });
+});
+
+describe("distinctModels", () => {
+  it("keeps label suffixes unique across repeated normalization", () => {
+    const models = distinctModels([
+      { id: "alpha", label: "Alpha" },
+      { id: "other", label: "Alpha · snap" },
+      { id: "another", label: "ALPHA · SNAP (2)" },
+      { id: "snap", label: "Alpha" },
+    ]);
+    expect(models.slice(0, 3).map(model => model.label)).toEqual(["Alpha", "Alpha · snap", "ALPHA · SNAP (2)"]);
+    expect(new Set(models.map(model => model.label.toLowerCase())).size).toBe(models.length);
+    expect(distinctModels(models)).toEqual(models);
+  });
+});
 
 describe("mergeDetectedModels", () => {
   it("returns the detected list unchanged when it already holds the configured model", () => {

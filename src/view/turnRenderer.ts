@@ -5,7 +5,7 @@
 // now drive one TurnRenderer.
 
 import { shouldRenderMarkdownDuringStream } from "./streamRender";
-import type { TokenUsage } from "../claude/sse";
+import type { ReportedUsage } from "../usage/tokens";
 
 export interface TurnRendererHost {
   renderMarkdownInto(el: HTMLElement, markdown: string): Promise<void>;
@@ -15,7 +15,7 @@ export interface TurnRendererHost {
   createThinkingPanel(bubble: HTMLElement): HTMLElement;
   annotateTruncated(bubble: HTMLElement): void;
   /** Fold a usage report into the turn totals (ChatView owns the numbers). */
-  mergeTurnUsage(usage: TokenUsage): void;
+  mergeTurnUsage(usage: ReportedUsage): void;
   /** Mirror the in-flight buffer for abort/interrupt recovery (_lastBuffer). */
   syncBuffer(buffer: string): void;
 }
@@ -70,7 +70,7 @@ export class TurnRenderer {
     this.host.scrollToBottom();
   }
 
-  onUsage(usage: TokenUsage): void {
+  onUsage(usage: ReportedUsage): void {
     this.host.mergeTurnUsage(usage);
   }
 

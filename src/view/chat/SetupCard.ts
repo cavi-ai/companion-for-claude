@@ -2,8 +2,10 @@
 
 import type { SetupCardHost } from "./hosts";
 import type { CliBackend, CliSignInProvider } from "../../cli/backends/types";
+import { cliNotReadyText } from "../../cli/notReady";
 import type { ProviderRouter } from "../../providers/router";
 import { quickNotice } from "../../notice";
+import { modelMissing } from "../../claude/models";
 
 export interface SetupCardDeps {
   plugin: SetupCardHost;
@@ -12,6 +14,8 @@ export interface SetupCardDeps {
   hasMessages(): boolean;
   renderEmptyState(): void;
   refreshModelLabel(): void;
+  /** Open the model picker. */
+  chooseModel(): void;
   openSettings(): void;
   openWizard?(): void;
 }
@@ -42,7 +46,7 @@ export class SetupCard {
     const cli = card.createDiv({ cls: "cc-setup-cli" });
     const separator = card.createDiv({ cls: "cc-setup-or", text: "or" });
     const choices = new Map<CliBackend["id"], HTMLButtonElement>();
-    const signedOutRows = new Map<CliBackend["id"], HTMLElement>();
+    const signedOutRows = new Map<CliBackend["id"], { rowEl: HTMLElement; update(): void }>();
     const updateConnections = (): void => {
       const signedIn = entries.filter(entry => entry.provider.hasCredentials());
       const signedOut = entries.filter(entry => {
@@ -51,7 +55,9 @@ export class SetupCard {
         return probe !== null && probe !== undefined && !probe.loggedIn;
       });
       const lead = signedIn[0]?.backend;
-      subtitle.setText(lead
+      subtitle.setText(lead?.protocol
+        ? `${lead.label} is ready on this computer. Use it for chat, or add an Anthropic API key. ${storage}`
+        : lead
         ? `${lead.label} is signed in on this computer. Use it for chat on your subscription, or add an Anthropic API key. ${storage}`
         : `Add your Anthropic API key to start chatting. ${storage}`);
       const available = new Set(signedIn.map(entry => entry.backend.id));
@@ -62,20 +68,24 @@ export class SetupCard {
       }
       for (const { backend } of signedIn) {
         if (choices.has(backend.id)) continue;
-        const useCli = cli.createEl("button", { cls: "mod-cta cc-setup-cli-use", text: `Use ${backend.label} sign-in` });
+        const useCli = cli.createEl("button", { cls: "mod-cta cc-setup-cli-use", text: backend.protocol ? `Use ${backend.label}` : `Use ${backend.label} sign-in` });
         useCli.addEventListener("click", () => void this.submit(card, useCli, async () => this.deps.plugin.connection().connect({ backend: backend.id })));
         choices.set(backend.id, useCli);
       }
       const signedOutIds = new Set(signedOut.map(entry => entry.backend.id));
-      for (const [id, rowEl] of signedOutRows) {
+      for (const [id, { rowEl }] of signedOutRows) {
         if (signedOutIds.has(id)) continue;
         rowEl.remove();
         signedOutRows.delete(id);
       }
       for (const { backend, provider } of signedOut) {
-        if (signedOutRows.has(backend.id)) continue;
+        const shown = signedOutRows.get(backend.id);
+        if (shown) {
+          shown.update();
+          continue;
+        }
         const rowEl = cli.createDiv({ cls: "cc-setup-cli-signedout", attr: { "data-backend": backend.id } });
-        rowEl.createSpan({ cls: "cc-setup-cli-signedout-text", text: `${backend.label} is installed — ${backend.signInHint} in a terminal.` });
+        const textEl = rowEl.createSpan({ cls: "cc-setup-cli-signedout-text" });
         const actions = rowEl.createDiv({ cls: "cc-setup-cli-signedout-actions" });
         const command = extractSignInCommand(backend);
         const copyBtn = actions.createEl("button", { cls: "cc-setup-cli-copy", text: "Copy command", attr: { type: "button", "aria-label": `Copy ${backend.label} sign-in command` } });
@@ -94,7 +104,15 @@ export class SetupCard {
             this.refreshConnections?.();
           });
         });
-        signedOutRows.set(backend.id, rowEl);
+        // Signing in does not fix a problem the check found, and an ACP agent's sign-in command is unknown.
+        const update = (): void => {
+          const probe = provider.probe?.();
+          textEl.setText(cliNotReadyText(backend, probe));
+          if (probe?.problem || backend.protocol) copyBtn.remove();
+          else if (!actions.contains(copyBtn)) actions.insertBefore(copyBtn, recheckBtn);
+        };
+        update();
+        signedOutRows.set(backend.id, { rowEl, update });
       }
       const hasAnyCli = signedIn.length > 0 || signedOut.length > 0;
       cli.toggle(hasAnyCli);
@@ -165,6 +183,8 @@ export class SetupCard {
       if (!this.deps.hasMessages()) { this.deps.messagesEl().empty(); this.deps.renderEmptyState(); }
       else card.remove();
       this.deps.refreshModelLabel();
+      const { provider, model } = this.deps.plugin.router().chatProvider();
+      if (modelMissing(provider.id, model)) this.deps.chooseModel();
     } catch (error) {
       status.addClass("is-err");
       status.setText(error instanceof Error ? error.message : String(error));

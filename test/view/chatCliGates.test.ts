@@ -1,3 +1,6 @@
+import { CliProvider } from "../../src/providers/cliProvider";
+import { claudeBackend } from "../../src/cli/backends/claude";
+import type { CliRuntime } from "../../src/cli/runtime";
 import { ConnectionController } from "../../src/providers/connection";
 import { unavailableStore } from "../../src/secrets/store";
 import { describe, expect, it, vi } from "vitest";
@@ -7,8 +10,10 @@ import { DEFAULT_SETTINGS, type PluginSettings } from "../../src/types";
 import type ClaudeCompanionPlugin from "../../src/main";
 import type { ChatCapabilities } from "../../src/providers/router";
 import { defaultChatControls } from "../../src/claude/chatControls";
+import type { ModelCatalog } from "../../src/models/catalog";
+import { catalogOver } from "../fakes/modelsApi";
 import { conversationFakes } from "../fakes/conversations";
-import { curatedModels } from "../fakes/curatedModels";
+import { CHOSEN_MODEL, noPrices, reportedCatalogs } from "../fakes/modelCatalogs";
 
 const CLI: ChatCapabilities = { agentActions: true, claudeControls: false, metered: false, local: false, cli: true };
 const API: ChatCapabilities = { agentActions: true, claudeControls: true, metered: true, local: false, cli: false };
@@ -17,18 +22,19 @@ const NOT_CLI: ChatCapabilities = { agentActions: false, claudeControls: false, 
 /** Plugin stub for the blocked-send re-probe gate in ChatView.run(): a mutable sign-in state that `refresh()` can flip. */
 function gatePluginStub(initiallySignedIn: boolean, refreshSignsIn: boolean): { plugin: ClaudeCompanionPlugin; refresh: ReturnType<typeof vi.fn> } {
   const state = { signedIn: initiallySignedIn };
+  const settings = { ...structuredClone(DEFAULT_SETTINGS), chatBackend: "claude-cli", claudeCodeModel: CHOSEN_MODEL };
   const refresh = vi.fn(async () => {
     state.signedIn = refreshSignsIn;
     return { ok: state.signedIn };
   });
   const plugin = {
-    settings: { ...structuredClone(DEFAULT_SETTINGS), chatBackend: "claude-cli" },
-    claudeModels: curatedModels, router: () => ({
+    settings,
+    modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
       chatBackend: "claude-cli",
       chatProvider: () =>
         state.signedIn
-          ? { provider: { id: "claude-cli", hasCredentials: () => true }, model: DEFAULT_SETTINGS.model }
-          : { provider: { id: "anthropic", hasCredentials: () => false }, model: DEFAULT_SETTINGS.model },
+          ? { provider: { id: "claude-cli", hasCredentials: () => true }, model: settings.claudeCodeModel }
+          : { provider: { id: "anthropic", hasCredentials: () => false }, model: CHOSEN_MODEL },
       chatCapabilities: () => (state.signedIn ? CLI : NOT_CLI),
       claudeCli: { hasCredentials: () => state.signedIn, available: () => true, refresh },
       anthropic: { hasCredentials: () => false },
@@ -43,8 +49,8 @@ function pluginStub(settings: Partial<PluginSettings>, caps: ChatCapabilities, c
   const resolved = { ...structuredClone(DEFAULT_SETTINGS), ...settings };
   return {
     settings: resolved,
-    claudeModels: curatedModels, router: () => ({
-      chatProvider: () => ({ provider: { id: caps.cli ? "claude-cli" : "anthropic", hasCredentials: () => true }, model: DEFAULT_SETTINGS.model }),
+    modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
+      chatProvider: () => ({ provider: { id: caps.cli ? "claude-cli" : "anthropic", hasCredentials: () => true }, model: CHOSEN_MODEL }),
       chatCapabilities: () => caps,
       chatToolCapable: async () => true,
       chatReasoningActive: async () => false,
@@ -65,11 +71,12 @@ function pluginStub(settings: Partial<PluginSettings>, caps: ChatCapabilities, c
 }
 
 /** Render the composer controls row (model switcher, mode control, tune button) via the real renderControls(). */
-function renderedControls(settings: Partial<PluginSettings>) {
+function renderedControls(settings: Partial<PluginSettings>, registry?: ModelCatalog) {
   const plugin = pluginStub(settings, API, false);
+  if (registry) plugin.modelCatalogs = () => ({ claude: registry, "claude-cli": registry });
   const view = new ChatView(new WorkspaceLeaf(new App()), plugin);
   const seam = view as unknown as { controls: unknown; controlsEl: HTMLElement; renderControls(): void };
-  seam.controls = defaultChatControls(DEFAULT_SETTINGS.model);
+  seam.controls = defaultChatControls(CHOSEN_MODEL);
   seam.controlsEl = new FakeElement() as unknown as HTMLElement;
   seam.renderControls();
   return { view, plugin, controlsEl: seam.controlsEl as unknown as FakeElement };
@@ -88,7 +95,7 @@ describe("ChatView on the claude-cli backend", () => {
       controls: ReturnType<typeof defaultChatControls>; inputEl: HTMLTextAreaElement; messagesEl: HTMLElement;
       submission: { pending: boolean }; onSend(): Promise<void>;
     };
-    seam.controls = defaultChatControls(DEFAULT_SETTINGS.model);
+    seam.controls = defaultChatControls(CHOSEN_MODEL);
     seam.inputEl = new FakeElement("textarea") as unknown as HTMLTextAreaElement;
     seam.inputEl.value = "Send using the selected CLI";
     seam.messagesEl = new FakeElement() as unknown as HTMLElement;
@@ -97,7 +104,7 @@ describe("ChatView on the claude-cli backend", () => {
       expect(seam.submission.pending).toBe(true);
       expect(refresh).toHaveBeenCalledTimes(1);
       if (change === "backend") plugin.settings.chatBackend = "claude";
-      else seam.controls.model = "claude-opus-4-6";
+      else plugin.settings.claudeCodeModel = "claude-opus-4-6";
     } finally { finish(); await sending; }
     expect(seam.submission.pending).toBe(false);
     expect(seam.inputEl.value).toBe("Send using the selected CLI");
@@ -180,7 +187,7 @@ describe("ChatView on the claude-cli backend", () => {
       opencodeCli: { hasCredentials: () => false, available: () => true, refresh: async () => ({ ok: false }) },
       anthropic: { hasCredentials: () => false },
       chatCapabilities: () => NOT_CLI,
-      chatProvider: () => ({ provider: { id: "anthropic", hasCredentials: () => false }, model: DEFAULT_SETTINGS.model }),
+      chatProvider: () => ({ provider: { id: "anthropic", hasCredentials: () => false }, model: CHOSEN_MODEL }),
     }) as unknown as ClaudeCompanionPlugin["router"];
     const connection = new ConnectionController({ settings: () => plugin.settings, test: async () => ({ ok: true, detail: "Connected" }), save: () => plugin.saveSettings(), store: unavailableStore() });
     plugin.connection = () => connection;
@@ -213,7 +220,47 @@ describe("ChatView on the claude-cli backend", () => {
     const started = await (view as unknown as { run(text: string): Promise<boolean> }).run("hello");
     expect(started).toBe(false);
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(getNoticeMessages()).toEqual(["Claude Code is not signed in — run `claude auth login`, or add an API key in Companion settings."]);
+    expect(getNoticeMessages()).toEqual(["Claude Code is not signed in. Run `claude auth login` in a terminal. You can also add an API key in Companion settings."]);
+  });
+
+  it("shows what keeps the installed CLI from running, in the send notice and on the setup card", async () => {
+    clearNotices();
+    let problem: string | undefined = "Claude Code 2.1.257 does not support --print, which Companion needs to run it. Install a version that does.";
+    const claudeCli = new CliProvider(claudeBackend, {
+      find: async () => ({ executable: "/usr/local/bin/claude", version: "2.1.257" }),
+      probe: async () => ({ loggedIn: false, method: "", ...(problem ? { problem } : {}) }),
+    } as unknown as CliRuntime);
+    const { plugin } = gatePluginStub(false, false);
+    const router = plugin.router();
+    plugin.router = () => ({ ...router, claudeCli });
+    const view = new ChatView(new WorkspaceLeaf(new App()), plugin);
+    expect(await (view as unknown as { run(text: string): Promise<boolean> }).run("hello")).toBe(false);
+    expect(getNoticeMessages()).toEqual([`${problem} You can also add an API key in Companion settings.`]);
+
+    const host = new FakeElement() as unknown as HTMLElement;
+    const seam = view as unknown as { messagesEl: HTMLElement; refreshModelLabel(): void; setupCard: { render(parent: HTMLElement): void } };
+    seam.messagesEl = host;
+    seam.refreshModelLabel = () => {};
+    seam.setupCard.render(host);
+    const shown = () => (host as unknown as FakeElement).querySelector(".cc-setup-cli-signedout-text")?.textContent;
+    const buttons = () => (host as unknown as FakeElement).querySelector(".cc-setup-cli-signedout")!.querySelectorAll("button").map((b) => b.textContent);
+    const recheck = () => (host as unknown as FakeElement).querySelector(".cc-setup-cli-recheck")!.dispatchEvent({ type: "click" });
+    expect(shown()).toBe(problem);
+    expect(buttons()).toEqual(["Re-check"]);
+    problem = "Claude Code 2.1.258 does not support --verbose, which Companion needs to run it. Install a version that does.";
+    recheck();
+    await vi.waitFor(() => expect(shown()).toBe(problem));
+    expect(buttons()).toEqual(["Re-check"]);
+
+    const lastProblem = problem;
+    problem = undefined;
+    recheck();
+    await vi.waitFor(() => expect(shown()).toBe("Claude Code is not signed in. Run `claude auth login` in a terminal."));
+    expect(buttons()).toEqual(["Copy command", "Re-check"]);
+    problem = lastProblem;
+    recheck();
+    await vi.waitFor(() => expect(shown()).toBe(lastProblem));
+    expect(buttons()).toEqual(["Re-check"]);
   });
 
   it("re-probes once on a blocked send and proceeds when the CLI is now signed in", async () => {
@@ -241,7 +288,7 @@ describe("ChatView on the claude-cli backend", () => {
     );
     const plugin = {
       settings: { ...structuredClone(DEFAULT_SETTINGS), chatBackend: "claude", apiKey: "" },
-      claudeModels: curatedModels, router: () => ({
+      modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
         chatBackend: "claude",
         claudeCli: { hasCredentials: () => state.signedIn, available: () => true, refresh },
         anthropic: { hasCredentials: () => false },
@@ -275,6 +322,53 @@ describe("ChatView composer control order", () => {
     expect(modelIdx).toBe(0);
     expect(reasoningIdx).toBeGreaterThan(modelIdx);
     expect(modeIdx).toBeGreaterThan(reasoningIdx);
+  });
+});
+
+describe("ChatView composer model discovery", () => {
+  it("adds supported controls to the mounted composer after initial discovery", async () => {
+    const fetch = vi.fn(async () => ({ data: [{
+      type: "model", id: CHOSEN_MODEL, max_input_tokens: 350_000,
+      capabilities: { thinking: { supported: true, types: { enabled: { supported: true } } } },
+    }] }));
+    const registry = catalogOver(() => "test-credential", fetch);
+    const { controlsEl, view } = renderedControls({ chatBackend: "claude" }, registry);
+    const gauge = new FakeElement();
+    const { header } = view as unknown as { header: { mountUsage(parent: HTMLElement): void } };
+    header.mountUsage(gauge as unknown as HTMLElement);
+    const select = controlsEl.querySelector("select");
+    const thinking = () => controlsEl.querySelectorAll("button").find(button => button.getAttribute("aria-label") === "Extended thinking");
+    expect(thinking()).toBeUndefined();
+
+    await registry.refresh();
+
+    await vi.waitFor(() => expect(thinking()).toBeDefined());
+    expect(controlsEl.querySelector("select")).toBe(select);
+    expect(gauge.querySelector(".cc-usage-text")?.textContent).toContain("350k ctx");
+  });
+
+  it.each([{ type: "pointerdown" }, { type: "keydown", key: " " }])("refreshes the mounted select on $type", async event => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const fetch = vi.fn(async () => ({ data: [{ type: "model", id: "claude-first-test-model" }] }));
+      const registry = catalogOver(() => "test-credential", fetch);
+      const { controlsEl } = renderedControls({ chatBackend: "claude" }, registry);
+      const select = controlsEl.querySelector("select")!;
+      const options = () => select.querySelectorAll("option").map(option => option.getAttribute("value"));
+      await vi.waitFor(() => expect(options()).toContain("claude:claude-first-test-model"));
+      const selected = select.value;
+
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      fetch.mockResolvedValue({ data: [{ type: "model", id: "claude-next-test-model" }] });
+      select.dispatchEvent(event);
+
+      await vi.waitFor(() => expect(options()).toContain("claude:claude-next-test-model"));
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(controlsEl.querySelector("select")).toBe(select);
+      expect(select.value).toBe(selected);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

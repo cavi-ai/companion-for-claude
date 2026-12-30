@@ -25,7 +25,7 @@ const ONTOLOGY_OUTPUT = {
           lineage: strings,
           version: { type: "number" },
           properties: { type: "array", items: { type: "object", properties: { key: string, type: string, required: { type: "boolean" } }, required: ["key", "type", "required"] } },
-          relations: { type: "array", items: { type: "object", properties: { key: string, targets: strings }, required: ["key", "targets"] } },
+          relations: { type: "array", items: { type: "object", properties: { key: string, targets: strings, cardinality: { type: "string", enum: ["one", "many"] }, required: { type: "boolean" } }, required: ["key", "targets", "cardinality", "required"] } },
         },
         required: ["name", "lineage", "version", "properties", "relations"],
       },
@@ -46,8 +46,8 @@ export class StructureTools {
     return [
       read({
         name: "ontology_get",
-        description: "Read the vault ontology: every type with its lineage, properties and relations, or one type and its ancestors. Call this before creating typed notes or proposing a type.",
-        inputSchema: { type: "object", properties: { type: { type: "string", description: "Optional type name to describe." } } },
+        description: "Check fields and relation cardinality before typed writes or schema proposals.",
+        inputSchema: { type: "object", properties: { type: { type: "string", description: "Limit to type and ancestors." } } },
         outputSchema: ONTOLOGY_OUTPUT,
       }, async (args) => this.ontologyGet(optStr(args.type)), ontologyOff),
       write(

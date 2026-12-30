@@ -6,6 +6,7 @@ type UsageArg = Parameters<NonNullable<AgentTurnHandlers["onUsage"]>>[0];
 export type TurnEvent =
   | { kind: "text"; delta: string }
   | { kind: "thinking"; delta: string }
+  | { kind: "progress"; text: string }
   | { kind: "toolStart"; block: ToolUseBlock }
   | { kind: "toolResult"; block: ToolUseBlock; result: ToolResultBlock }
   | { kind: "notice"; text: string }
@@ -93,6 +94,7 @@ export class ChatTurnService {
     const handlers: AgentTurnHandlers = {
       onText: (delta) => emit({ kind: "text", delta }),
       onThinking: (delta) => emit({ kind: "thinking", delta }),
+      onProgress: (text) => emit({ kind: "progress", text }),
       onUsage: (usage) => emit({ kind: "usage", usage }),
       onTruncated: () => emit({ kind: "truncated" }),
       onToolStart: (block) => emit({ kind: "toolStart", block }),

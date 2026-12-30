@@ -316,7 +316,7 @@ describe("parseAgyModels and agyBackend.probe", () => {
       return { stdout: "Fetching available models...\ngemini-2.5-pro\tGemini 2.5 Pro\n", code: 0 };
     });
     expect(await agyBackend.probe(runFallback)).toEqual({ loggedIn: true, method: "Antigravity" });
-    expect(runFallback).toHaveBeenCalledTimes(2);
+    expect(runFallback).toHaveBeenLastCalledWith(["models"]);
 
     const runSignedOut = vi.fn(async () => ({ stdout: "Not signed in. Run agy to sign in.", code: 1 }));
     expect(await agyBackend.probe(runSignedOut)).toEqual({ loggedIn: false, method: "" });

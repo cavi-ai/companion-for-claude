@@ -2,6 +2,7 @@ import { App, Modal, clearNotices, getNoticeMessages, type FakeElement } from "o
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Onboarding, type OnboardingDeps } from "../../src/onboarding/onboarding";
 import type { OntologyRegistry } from "../../src/ontology/registry";
+import { seedFiles } from "../../src/ontology/seed";
 import type { ProviderRouter } from "../../src/providers/router";
 import { DEFAULT_SETTINGS, type PluginSettings } from "../../src/types";
 import { ChoiceModal } from "../../src/view/ChoiceModal";
@@ -140,12 +141,44 @@ describe("Onboarding ontology", () => {
     expect(getNoticeMessages()).toEqual(["Ontology already seeded — nothing to do."]);
   });
 
+  it("never overwrites an existing schema note, whatever version it holds", async () => {
+    const { onboarding, app, settings } = setup();
+    const source = seedFiles().find((f) => f.fileName === "source.md")!.content
+      .replace("\nversion: 2\n", "\nversion: 1\n")
+      .replace(/\n {2}- key: curation_status\n(?: {4}.*\n)*/, "\n");
+    app.vault.seed(`${settings.ontologyFolder}/source.md`, source);
+    const file = app.vault.getFiles().find((f) => f.path === `${settings.ontologyFolder}/source.md`)!;
+    const before = await app.vault.read(file);
+    await onboarding.seedOntology();
+    expect(await app.vault.read(file)).toBe(before);
+    expect(getNoticeMessages()[0]).toMatch(/^Ontology: seeded \d+ types → /);
+  });
+
   it("reports schema errors found after seeding", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { onboarding } = setup({ ontology: fakeOntology({ errors: [{}] }) });
     await onboarding.seedOntology();
     expect(getNoticeMessages().at(-1)).toBe("Ontology has 1 schema error — check the console.");
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues seeding when a schema arrives during an earlier write", async () => {
+    const { onboarding, app, settings, ontology } = setup();
+    const sourcePath = `${settings.ontologyFolder}/source.md`;
+    const sourceContent = seedFiles().find((file) => file.fileName === "source.md")!.content + "\nSynced notes\n";
+    const create = app.vault.create.bind(app.vault);
+    vi.spyOn(app.vault, "create").mockImplementationOnce(async (path, content) => {
+      const file = await create(path, content);
+      await create(sourcePath, sourceContent);
+      return file;
+    });
+
+    await onboarding.seedOntology();
+
+    const source = app.vault.getFiles().find((file) => file.path === sourcePath)!;
+    expect(await app.vault.read(source)).toBe(sourceContent);
+    expect(app.vault.getFiles()).toHaveLength(seedFiles().length);
+    expect(ontology!.load).toHaveBeenCalledTimes(1);
   });
 
   it("debounces reloads and drops the pending one on dispose", async () => {
@@ -200,7 +233,7 @@ describe("Onboarding.credentialSetupInputs", () => {
   it("reads the current router", () => {
     const { onboarding } = setup({ router: { backend: "codex-cli", codexCli: true } });
     expect(onboarding.credentialSetupInputs()).toEqual({
-      backend: "codex-cli", hasAnthropicCredential: true, hasClaudeCli: false, hasCodexCli: true, hasOpencodeCli: false, hasAgyCli: false,
+      backend: "codex-cli", hasAnthropicCredential: true, hasClaudeCli: false, hasCodexCli: true, hasOpencodeCli: false, hasAgyCli: false, hasAcpCli: false,
     });
   });
 });

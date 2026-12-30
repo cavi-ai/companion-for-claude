@@ -106,8 +106,8 @@ export async function testAndCommitProvider(
   return commitSettingsWithRollback(deps, changes, { target, previous });
 }
 
-export function cliModelSettingKey(id: Exclude<CliBackendId, "claude-cli">): "codexModel" | "agyModel" | "opencodeModel" {
-  return id === "codex-cli" ? "codexModel" : id === "agy-cli" ? "agyModel" : "opencodeModel";
+export function cliModelSettingKey(id: Exclude<CliBackendId, "claude-cli">): "codexModel" | "agyModel" | "opencodeModel" | "acpModel" {
+  return id === "acp-cli" ? "acpModel" : id === "codex-cli" ? "codexModel" : id === "agy-cli" ? "agyModel" : "opencodeModel";
 }
 
 /**

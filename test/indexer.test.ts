@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { SemanticIndexer, type IndexFile, type IndexerDeps } from "../src/semantic/indexer";
-import type { PersistedIndex } from "../src/semantic/store";
-import { chunkNote, contentHash } from "../src/semantic/chunk";
+import { INDEX_VERSION, type PersistedIndex } from "../src/semantic/store";
 
 /** A fake vault + embedder. Embedding = deterministic bag-of-words over a tiny
  *  vocab, so "cats" and "feline cat" land near each other and far from "fish". */
@@ -423,30 +422,20 @@ describe("SemanticIndexer", () => {
     expect(Object.keys(ctx.store.data?.notes ?? {}).sort()).toEqual(["a.md", "b.md", "c.md"]);
   });
 
-  it("after a version 1 index, re-embeds only notes whose chunks changed and records the rest as current", async () => {
-    const ctx = makeDeps({ "plain.md": "cat text", "fenced.md": "# Setup\n```bash\n# install\n```\n" });
-    const legacyChunks: Record<string, string[]> = { "plain.md": ["cat text"], "fenced.md": ["Setup\n\n# Setup\n```bash", "# install\n```"] };
-    ctx.store.data = {
-      version: 1,
-      model: "fake-embed",
-      dim: 6,
-      notes: Object.fromEntries(Object.entries(legacyChunks).map(([path, texts]) => [path, {
-        hash: contentHash(ctx.files[path]!),
-        mtime: 1,
-        chunks: texts.map((text, ord) => ({ ord, text, vector: [1, 0, 0, 0, 0, 0] })),
-      }])),
-    } as unknown as PersistedIndex;
+  it.each([INDEX_VERSION - 1, INDEX_VERSION + 1])("embeds every note again when the stored index has version %i", async (version) => {
+    const ctx = makeDeps({ "a.md": "cat", "b.md": "dog" });
+    await new SemanticIndexer(ctx.deps).build();
+    const current = ctx.store.data!;
+    ctx.store.data = { ...current, version };
+    ctx.embedCalls.length = 0;
     const ix = new SemanticIndexer(ctx.deps);
+    expect(await ix.stats()).toEqual({ notes: 0, chunks: 0 });
 
     const result = await ix.build();
 
-    expect(ctx.embedCalls.flat()).toEqual(chunkNote(ctx.files["fenced.md"]!).map((c) => c.text));
-    expect(ctx.embedCalls.flat()).toEqual(["# Setup\n```bash\n# install\n```"]);
-    expect(result.indexed).toBe(1);
-    expect(ctx.store.data?.version).toBe(2);
-    expect(Object.values(ctx.store.data?.notes ?? {}).map((n) => n.mtime)).toEqual([1, 1]);
-    const again = await ix.build();
-    expect(again.indexed).toBe(0);
+    expect(result.indexed).toBe(2);
+    expect(ctx.embedCalls.flat()).toEqual(["cat", "dog"]);
+    expect(ctx.store.data).toEqual(current);
   });
 
   it("a burst of deletes and renames shares one deferred save", async () => {

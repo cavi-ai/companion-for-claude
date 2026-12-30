@@ -10,7 +10,7 @@ const text = (input: Input) => input.message.content.filter(block => block.type 
 
 for (const reload of [false, true]) {
   test(`switching an image conversation to Claude Code keeps its earlier image${reload ? " after reload" : ""}`, async ({ rig }, testInfo) => {
-    const { page } = await rig.reset({ fakeClaudeCode: true, settingsOverride: { context: { activeNote: false, selection: false, linkedNotes: false, searchVault: false } }, providerReply: [
+    const { page } = await rig.reset({ fakeClaudeCode: true, settingsOverride: { claudeCodeModel: "e2e-model", context: { activeNote: false, selection: false, linkedNotes: false, searchVault: false } }, providerReply: [
       { match: String.raw`/^(?=[\s\S]*${PNG.replaceAll("+", "[+]")})/`, replies: ["API received the chart."] },
       { match: "/./", replies: ["API missing image."] },
     ] });

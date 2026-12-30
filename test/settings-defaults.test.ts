@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { DEFAULT_SETTINGS } from "../src/types";
+import { CODECS } from "../src/settingsItems/codecs";
 import { DISCOVERY_CACHE_HOURS, DISCOVERY_EXPANSION_LIMIT, DISCOVERY_MAX_RESULTS } from "../src/discovery/limits";
 import { ARTIFACT_HEIGHT } from "../src/artifacts/renderInline";
 import { CLOUD_ROUTINE_BETA_HEADER } from "../src/cloud/routines";
@@ -18,6 +19,7 @@ describe("source-capture defaults", () => {
 describe("memory settings defaults", () => {
   it("ships sane defaults", () => {
     expect(DEFAULT_SETTINGS.memoryEnabled).toBe(true);
+    expect(DEFAULT_SETTINGS.memorySessionHosts).toEqual({ "claude-code": true, codex: false, opencode: false });
     expect(DEFAULT_SETTINGS.memoryFolder).toBe("Claude/Sessions");
     expect(DEFAULT_SETTINGS.memoryIngestOnSave).toBe(false);
     expect(DEFAULT_SETTINGS.memoryBaseTags).toEqual(["claude", "session"]);
@@ -40,6 +42,13 @@ describe("agent mode defaults", () => {
     // the per-write confirmation modal is the safety gate.
     expect(DEFAULT_SETTINGS.agentAllowWrites).toBe(true);
     expect(DEFAULT_SETTINGS.agentMaxIterations).toBe(10);
+  });
+});
+
+describe("provider features that are asked for", () => {
+  it("ships progress notes and provider web tools off", () => {
+    expect(DEFAULT_SETTINGS.agentProgressNotes).toBe(false);
+    expect(DEFAULT_SETTINGS.serverWebTools).toBe(false);
   });
 });
 
@@ -69,12 +78,24 @@ describe("ontology defaults", () => {
   });
 });
 
+describe("model defaults", () => {
+  it("chooses no model on any backend that reports its own", () => {
+    const { model, customModel, ollamaModel, ollamaUtilityModel, embeddingModel, openaiCompatModel, openaiCompatEmbeddingModel } = DEFAULT_SETTINGS;
+    expect([model, customModel, ollamaModel, ollamaUtilityModel, embeddingModel, openaiCompatModel, openaiCompatEmbeddingModel].filter(Boolean)).toEqual([]);
+  });
+
+  it.each(["ollamaModel", "embeddingModel"])("stores an emptied %s as empty", (key) => {
+    const settings = { ...DEFAULT_SETTINGS, [key]: "saved" };
+    CODECS[key]!.write(settings, "  ");
+    expect(CODECS[key]!.read(settings)).toBe("");
+  });
+});
+
 describe("embedding engine defaults", () => {
   it("built-in engine, semantic search on with a one-time download prompt", () => {
     expect(DEFAULT_SETTINGS.embeddingEngine).toBe("builtin");
     expect(DEFAULT_SETTINGS.semanticEnabled).toBe(true);
     expect(DEFAULT_SETTINGS.semanticModelPrompted).toBe(false);
-    expect(DEFAULT_SETTINGS.embeddingModel).toBe("nomic-embed-text"); // still the Ollama model
   });
 });
 
@@ -92,15 +113,12 @@ describe("scholarly discovery settings", () => {
     }));
   });
 
-  it("tuning knobs are constants at their former defaults", () => {
+  it("tuning knobs are constants", () => {
     expect(DISCOVERY_MAX_RESULTS).toBe(20);
     expect(DISCOVERY_EXPANSION_LIMIT).toBe(20);
     expect(DISCOVERY_CACHE_HOURS).toBe(24);
     expect(ARTIFACT_HEIGHT).toBe(640);
     expect(CLOUD_ROUTINE_BETA_HEADER).toBe("experimental-cc-routine-2026-04-01");
-    for (const key of ["discoveryMaxResults", "discoveryExpansionLimit", "discoveryCacheHours", "artifactHeight", "cloudRoutineBetaHeader"]) {
-      expect(DEFAULT_SETTINGS).not.toHaveProperty(key);
-    }
   });
 });
 

@@ -2,7 +2,7 @@
 // it into the model-aware request fields. Tested directly; the ChatView owns
 // the UI and the provider owns the wire format.
 
-import { capabilitiesFor, clampEffort, type ModelCapabilities } from "./capabilities";
+import { clampEffort, effortWithThinkingOff, type ModelCapabilities } from "../models/catalog";
 
 export interface ChatControls {
   /** Model id selected in the chat header (overrides settings default for the session). */
@@ -29,8 +29,8 @@ export interface RequestShape {
   thinking?: { type: "adaptive" } | { type: "enabled"; budget_tokens: number } | { type: "disabled" } | { type: "between_tools" };
   /** `output_config` object (currently just effort), or undefined. */
   outputConfig?: { effort: string };
-  /** Whether to display `display:"summarized"` reasoning (adaptive models only). */
-  thinkingDisplay?: "summarized" | "omitted";
+  /** What thinking blocks hold: summarized reasoning, nothing, or progress notes between tool calls. */
+  thinkingDisplay?: "summarized" | "omitted" | "updates";
   /** Temperature to send, or undefined when the model rejects it / user left it default. */
   temperature?: number;
   /** Resolved max output tokens. */
@@ -41,12 +41,14 @@ export interface RequestShape {
  * Turn the user's controls into concrete request fields for the active model,
  * dropping anything that model would reject. `fallbackMaxTokens` is the settings
  * default used when the per-message override is null. `budgetFraction` decides
- * how much of max_tokens to give a budget-style thinking model.
+ * how much of max_tokens to give a budget-style thinking model. `progressNotes`
+ * asks for notes between tool calls; reasoning the user chose to see comes first.
  */
 export function shapeRequest(
   controls: ChatControls,
   fallbackMaxTokens: number,
-  caps: ModelCapabilities = capabilitiesFor(controls.model),
+  caps: ModelCapabilities,
+  options: { progressNotes?: boolean } = {},
 ): RequestShape {
   const maxTokens = controls.maxTokens && controls.maxTokens > 0 ? controls.maxTokens : fallbackMaxTokens;
   const shape: RequestShape = { maxTokens };
@@ -55,7 +57,7 @@ export function shapeRequest(
   if (controls.thinking) {
     if (caps.thinking === "adaptive" || caps.thinking === "always") {
       shape.thinking = { type: "adaptive" };
-      shape.thinkingDisplay = controls.showThinking ? "summarized" : "omitted";
+      shape.thinkingDisplay = controls.showThinking ? "summarized" : options.progressNotes ? "updates" : "omitted";
     } else if (caps.thinking === "budget") {
       // Older models: a fixed budget that must satisfy 1024 ≤ budget < max_tokens.
       // When max_tokens leaves no room for a valid budget, omit thinking entirely
@@ -67,18 +69,21 @@ export function shapeRequest(
     }
     // caps.thinking === "none": thinking unsupported — emit nothing.
     // caps.thinking === "always" with the toggle off: omit; `disabled` would 400.
-  } else if (caps.thinking === "adaptive") {
-    // Explicitly disable so adaptive models don't silently think.
-    shape.thinking = caps.thinkingOff ? { type: "between_tools" } : { type: "disabled" };
+  } else if (caps.thinking === "adaptive" && caps.thinkingOff) {
+    // Explicitly turn thinking off so adaptive models don't silently think.
+    shape.thinking = { type: caps.thinkingOff };
+    // With thinking off this way the notes come without a display value; the mark tells the provider to read them.
+    if (options.progressNotes && caps.thinkingOff === "between_tools") shape.thinkingDisplay = "updates";
+  } else if (caps.thinking === "always" && options.progressNotes) {
+    shape.thinking = { type: "adaptive" };
+    shape.thinkingDisplay = "updates";
   }
 
   // ---- effort ----
-  if (caps.effort) {
-    let eff = clampEffort(caps, controls.effort);
-    if (!controls.thinking && caps.maxEffortWithoutThinking && (eff === "xhigh" || eff === "max")) {
-      eff = caps.maxEffortWithoutThinking;
-    }
-    if (eff) shape.outputConfig = { effort: eff };
+  const eff = clampEffort(caps, controls.effort);
+  if (eff) {
+    const off = shape.thinking?.type === "disabled" || shape.thinking?.type === "between_tools";
+    shape.outputConfig = { effort: off ? effortWithThinkingOff(caps, eff) : eff };
   }
 
   // ---- temperature ----
@@ -97,7 +102,7 @@ export function knobVisibility(caps: ModelCapabilities, controls: ChatControls):
   const reasoning = caps.thinking === "adaptive" || caps.thinking === "always";
   return {
     think,
-    effort: think && caps.effort && (controls.thinking || caps.thinking === "always"),
+    effort: think && caps.effortLevels.length > 0 && (controls.thinking || caps.thinking === "always"),
     showReasoning: reasoning && controls.thinking,
   };
 }

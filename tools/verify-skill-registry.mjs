@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 import { buildSkillEntries, renderRegistry } from "./skill-registry-lib.mjs";
 
 const plugin = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const source = path.join(path.dirname(plugin), "claude-plugin", "capabilities.json");
+const source = path.join(path.dirname(plugin), "agent-plugin", "capabilities.json");
 if (!existsSync(source)) {
-  console.log("claude-plugin submodule absent; skipping skill registry verification");
+  console.log("agent-plugin submodule absent; skipping skill registry verification");
   process.exit(0);
 }
 const expected = renderRegistry(buildSkillEntries(path.dirname(source)));

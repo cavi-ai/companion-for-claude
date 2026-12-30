@@ -5,6 +5,7 @@ import { McpHttpServer } from "../src/mcp/server";
 import { claudeBackend } from "../src/cli/backends/claude";
 import { CliSession } from "../src/cli/session";
 import { DEFAULT_SETTINGS } from "../src/types";
+import { answering, initialized, messageChunk, ScriptedAcpAgent } from "./fakes/acpAgent";
 import { buildPlugin } from "./fakes/plugin";
 
 afterEach(() => vi.restoreAllMocks());
@@ -18,8 +19,7 @@ const runtime = () => ({
   spawn: vi.fn(() => { throw new Error("spawn is stubbed at the session level"); }),
 });
 
-function plugin(rt: ReturnType<typeof runtime>): ClaudeCompanionPlugin {
-  const app = new App();
+function plugin(rt: ReturnType<typeof runtime>, app = new App()): ClaudeCompanionPlugin {
   (app.vault as unknown as { adapter: unknown }).adapter = new FileSystemAdapter("/vault");
   return buildPlugin({
     settings: { ...structuredClone(DEFAULT_SETTINGS), chatBackend: "claude-cli", apiKey: "" },
@@ -146,6 +146,15 @@ describe("plugin Claude CLI lifecycle", () => {
     const p = plugin(rt);
     await p.router().claudeCli.refresh();
     await expect(p.cliTurnRunner({ conversationId: "c1", run: "chat" as const, model: "m", deps: { confirmWrite: async () => true, proposeEdit: async () => "" }, transcript: "" })).rejects.toThrow(/not signed in/);
+  });
+
+  it("says what keeps the installed CLI from running instead of asking for a sign-in", async () => {
+    const problem = "Claude Code 2.1.257 does not support --print, which Companion needs to run it. Install a version that does.";
+    const rt = runtime();
+    const p = plugin({ ...rt, probe: async () => ({ loggedIn: false, method: "", problem }) });
+    await p.router().claudeCli.refresh();
+    const turn = p.cliTurnRunner({ conversationId: "c1", run: "chat" as const, model: "m", deps: { confirmWrite: async () => true, proposeEdit: async () => "" }, transcript: "" });
+    await expect(turn).rejects.toThrow(new Error(problem));
   });
 
   it("keeps the sign-in probe across a settings save (router rebuild reuses the same ClaudeCliProvider)", async () => {
@@ -277,5 +286,95 @@ describe("plugin Claude CLI lifecycle", () => {
     const replacement = runtime();
     (p as unknown as { _cliRuntime: typeof rt | null })._cliRuntime = replacement;
     expect(p.cliRuntime()).toBe(replacement);
+  });
+});
+
+describe("plugin ACP agent lifecycle", () => {
+  function appWithLocalStorage() {
+    const stored = new Map<string, unknown>();
+    return Object.assign(new App(), {
+      loadLocalStorage: (key: string) => stored.get(key) ?? null,
+      saveLocalStorage: (key: string, value: unknown) => { stored.set(key, value); },
+    });
+  }
+
+  it("only probes a locally configured command and keeps it out of vault settings", async () => {
+    const app = appWithLocalStorage();
+    const rt = { ...runtime(), find: vi.fn(runtime().find), listModels: vi.fn(async () => []) };
+    let vaultData: unknown = { settings: { chatBackend: "acp-cli", acpCommand: "synced-agent --acp" } };
+    const loadData = async () => vaultData;
+    const p = plugin(rt, app);
+    Object.assign(p, { loadData, saveData: async (data: unknown) => { vaultData = data; }, persist: ClaudeCompanionPlugin.prototype.persist });
+    await p.loadSettings();
+    expect((await p.router().acpCli.refresh()).ok).toBe(false);
+    expect(await p.router().acpCli.listModels()).toEqual([]);
+    expect(rt.find).not.toHaveBeenCalled();
+
+    p.settings.acpCommand = "local-agent --acp";
+    await p.saveSettings();
+    expect(vaultData).not.toHaveProperty("settings.acpCommand");
+    const originalScope = p.router().acpCli.backend.protocol?.sessionScope;
+    expect(originalScope).toBeTruthy();
+
+    const reloaded = plugin(rt, app);
+    Object.assign(reloaded, { loadData });
+    await reloaded.loadSettings();
+    expect(reloaded.settings.acpCommand).toBe("local-agent --acp");
+    expect(reloaded.router().acpCli.backend.protocol?.sessionScope).toBe(originalScope);
+    expect((await reloaded.router().acpCli.refresh()).ok).toBe(true);
+    expect(rt.find.mock.calls).toHaveLength(1);
+
+    reloaded.settings.acpCommand = "another-agent --acp";
+    await reloaded.saveSettings();
+    expect(reloaded.router().acpCli.backend.protocol?.sessionScope).not.toBe(originalScope);
+  });
+
+  function acpPlugin(kind: string) {
+    vi.spyOn(McpHttpServer.prototype, "start").mockResolvedValue(undefined);
+    vi.spyOn(McpHttpServer.prototype, "isRunning").mockReturnValue(true);
+    vi.spyOn(McpHttpServer.prototype, "address").mockReturnValue({ port: 4321 });
+    vi.spyOn(McpHttpServer.prototype, "stop").mockResolvedValue(undefined);
+    const agent: ScriptedAcpAgent = new ScriptedAcpAgent({
+      ...answering(),
+      initialize: () => initialized({ mcpCapabilities: { http: true } }),
+      "session/prompt": async () => {
+        agent.send({ id: "ask", method: "session/request_permission", params: { sessionId: "sess-1", toolCall: { toolCallId: "t1", title: "Act", kind }, options: [{ optionId: "yes", name: "Yes", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }] } });
+        await vi.waitFor(() => expect(agent.answer("ask")).toBeDefined());
+        agent.update(messageChunk("done"));
+        return { result: { stopReason: "end_turn" } };
+      },
+    });
+    const spawned: unknown[][] = [];
+    const rt = { ...runtime(), spawn: vi.fn((...args: unknown[]) => { spawned.push(args); return agent; }) };
+    const p = plugin(rt as never, appWithLocalStorage());
+    Object.assign(p.settings, { chatBackend: "acp-cli", acpCommand: "scripted-agent --acp", agentAllowWrites: true });
+    const confirmAgentAction = vi.fn(async () => true);
+    const turn = async (run: "chat" | "plan") => {
+      await p.saveSettings();
+      await p.router().acpCli.refresh();
+      const runner = await p.cliTurnRunner({ conversationId: "c1", run, model: "", deps: { confirmWrite: async () => true, proposeEdit: async () => "", confirmAgentAction }, transcript: "" });
+      return runner.run({ system: "", messages: [{ role: "user", content: "hi" }], model: "", maxTokens: 10 }, { onText: () => undefined });
+    };
+    return { agent, rt, spawned, confirmAgentAction, turn };
+  }
+
+  it("runs a turn in the vault with the chat's tool bridge and the user's answer to a permission request", async () => {
+    const { agent, rt, spawned, confirmAgentAction, turn } = acpPlugin("execute");
+    expect((await turn("chat")).text).toBe("done");
+    expect(spawned[0]!.slice(1, 3)).toEqual([["--acp"], "/vault"]);
+    const { cwd, mcpServers } = agent.sent("session/new")[0]!.params;
+    expect(cwd).toBe("/vault");
+    expect(mcpServers[0].url).toBe("http://127.0.0.1:4321/mcp");
+    expect(mcpServers[0].headers[0].value).toMatch(/^Bearer .+/);
+    expect(confirmAgentAction).toHaveBeenCalledOnce();
+    expect(agent.answer("ask")!.result.outcome.optionId).toBe("yes");
+    expect(rt.writeMcpConfigFile).not.toHaveBeenCalled();
+  });
+
+  it("refuses a changing action in Plan Mode without asking", async () => {
+    const { agent, confirmAgentAction, turn } = acpPlugin("edit");
+    await turn("plan");
+    expect(confirmAgentAction).not.toHaveBeenCalled();
+    expect(agent.answer("ask")!.result.outcome.optionId).toBe("no");
   });
 });

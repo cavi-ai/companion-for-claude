@@ -4,7 +4,7 @@
 
 import { ROOT_TYPE } from "./types";
 import type { PropertyDef, ResolvedType } from "./types";
-import { relationTargets } from "./relations";
+import { relationTargets, requiredLink, singleLink } from "./relations";
 
 export type IssueKind = "unknown-type" | "missing-required" | "unknown-key" | "wrong-type" | "bad-relation-target";
 
@@ -88,8 +88,16 @@ export function conform(
 
   for (const r of type.relations) {
     const v = fixed[r.key];
-    if (v === undefined || v === null) continue;
-    if (typeof v === "string") fixed[r.key] = [v]; // relations are always lists
+    if (v === undefined || v === null) {
+      if (requiredLink(type.name, r.key)) issues.push({ kind: "missing-required", key: r.key, message: `missing required relation '${r.key}'` });
+      continue;
+    }
+    if (singleLink(type.name, r.key)) {
+      if (typeof v !== "string" || !/^\[\[[^\]]+\]\]$/.test(v) || !relationTargets(v).length) {
+        issues.push({ kind: "wrong-type", key: r.key, message: `'${r.key}' requires one "[[wikilink]]" string` });
+        continue;
+      }
+    } else if (typeof v === "string") fixed[r.key] = [v];
     else if (!Array.isArray(v)) {
       issues.push({ kind: "wrong-type", key: r.key, message: `'${r.key}' should be a list of "[[wikilinks]]"` });
       continue;

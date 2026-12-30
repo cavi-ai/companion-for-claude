@@ -1,23 +1,39 @@
-import type { SourceType, SourceTypeSchema, SchemaField } from "./types";
+import type { FieldType, SourceType, SourceTypeSchema, SchemaField } from "./types";
+
+function requiredText(key: string, description: string): SchemaField {
+  return { key, type: "string", required: true, source: "model", description };
+}
+
+function optional(key: string, description: string, type: FieldType = "string"): SchemaField {
+  return { key, type, required: false, source: "model", description };
+}
+
+function derived(key: string, description: string, type: FieldType = "string"): SchemaField {
+  return { key, type, required: false, source: "derived", description };
+}
+
+const SUMMARY = requiredText("summary", "concise summary, maximum 200 characters");
+const PUBLISHED = optional("published", "publish date as YYYY-MM-DD", "date");
+const CLIP_AUTHOR = derived("author", "clip creator");
 
 const ARTICLE: SourceTypeSchema = {
   type: "article",
   version: 1,
   fields: [
-    { key: "title", type: "string", required: true, source: "model", description: "the article's title" },
-    { key: "author", type: "string", required: false, source: "model", description: "author name(s)" },
-    { key: "authors", type: "string[]", required: false, source: "model", description: "author names in publication order" },
-    { key: "site", type: "string", required: true, source: "model", description: "publication or site name" },
-    { key: "publication", type: "string", required: false, source: "model", description: "journal, proceedings, or publisher name" },
-    { key: "published", type: "date", required: false, source: "model", description: "publish date as YYYY-MM-DD" },
-    { key: "doi", type: "string", required: false, source: "model", description: "digital object identifier, when present" },
-    { key: "arxiv_id", type: "string", required: false, source: "model", description: "arXiv identifier, when present" },
-    { key: "zotero_key", type: "string", required: false, source: "model", description: "Zotero item key, when present" },
-    { key: "asset", type: "string", required: false, source: "derived", description: "captured local asset path" },
-    { key: "reading_time", type: "string", required: false, source: "model", description: "approx reading time, e.g. '8 min'" },
-    { key: "topics", type: "string[]", required: false, source: "model", description: "3-6 short topic tags" },
-    { key: "key_claims", type: "string[]", required: false, source: "model", description: "up to 3 key claims, one short sentence each" },
-    { key: "summary", type: "string", required: true, source: "model", description: "concise summary, maximum 200 characters" },
+    requiredText("title", "the article's title"),
+    optional("author", "author name(s)"),
+    optional("authors", "author names in publication order", "string[]"),
+    requiredText("site", "publication or site name"),
+    optional("publication", "journal, proceedings, or publisher name"),
+    PUBLISHED,
+    optional("doi", "digital object identifier, when present"),
+    optional("arxiv_id", "arXiv identifier, when present"),
+    optional("zotero_key", "Zotero item key, when present"),
+    derived("asset", "captured local asset path"),
+    optional("reading_time", "approx reading time, e.g. '8 min'"),
+    optional("topics", "3-6 short topic tags", "string[]"),
+    optional("key_claims", "up to 3 key claims, one short sentence each", "string[]"),
+    SUMMARY,
   ],
 };
 
@@ -25,14 +41,15 @@ const VIDEO: SourceTypeSchema = {
   type: "video",
   version: 1,
   fields: [
-    { key: "title", type: "string", required: true, source: "model", description: "the video's title" },
-    { key: "channel", type: "string", required: true, source: "model", description: "channel or creator name" },
-    { key: "duration", type: "duration", required: false, source: "model", description: "length as mm:ss or hh:mm:ss" },
-    { key: "published", type: "date", required: false, source: "model", description: "publish date as YYYY-MM-DD" },
-    { key: "summary", type: "string", required: true, source: "model", description: "concise summary, maximum 200 characters" },
-    { key: "chapters", type: "number", required: false, source: "derived", description: "chapter count (filled by Living Sources)" },
-    { key: "key_moments", type: "string[]", required: false, source: "derived", description: "key timestamped moments (filled by Living Sources)" },
-    { key: "transcript_summary", type: "string", required: false, source: "derived", description: "transcript summary (filled by Living Sources)" },
+    requiredText("title", "the video's title"),
+    requiredText("channel", "channel or creator name"),
+    CLIP_AUTHOR,
+    optional("duration", "length as mm:ss or hh:mm:ss", "duration"),
+    PUBLISHED,
+    SUMMARY,
+    derived("chapters", "chapter count from the transcript", "number"),
+    derived("key_moments", "key timestamped moments from the transcript", "string[]"),
+    derived("transcript_summary", "summary of the video transcript"),
   ],
 };
 
@@ -40,14 +57,15 @@ const DATASET: SourceTypeSchema = {
   type: "dataset",
   version: 1,
   fields: [
-    { key: "title", type: "string", required: true, source: "model", description: "a short descriptive title for the dataset" },
-    { key: "source", type: "string", required: false, source: "model", description: "publishing organization or site" },
-    { key: "columns", type: "string[]", required: false, source: "derived", description: "column headers (parsed from the file)" },
-    { key: "rows", type: "number", required: false, source: "derived", description: "row count (parsed from the file)" },
-    { key: "period", type: "string", required: false, source: "model", description: "time period the data covers, if evident" },
-    { key: "units", type: "string", required: false, source: "model", description: "the unit of the values, if evident" },
-    { key: "license", type: "string", required: false, source: "model", description: "license or usage terms, if evident" },
-    { key: "summary", type: "string", required: true, source: "model", description: "concise summary, maximum 200 characters" },
+    requiredText("title", "a short descriptive title for the dataset"),
+    optional("source", "publishing organization or site"),
+    CLIP_AUTHOR,
+    derived("columns", "column headers (parsed from the file)", "string[]"),
+    derived("rows", "row count (parsed from the file)", "number"),
+    optional("period", "time period the data covers, if evident"),
+    optional("units", "the unit of the values, if evident"),
+    optional("license", "license or usage terms, if evident"),
+    SUMMARY,
   ],
 };
 

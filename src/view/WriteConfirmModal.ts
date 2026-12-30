@@ -1,4 +1,5 @@
 import { App, Modal } from "obsidian";
+import type { AgentAction } from "../cli/backends/types";
 import type { ToolUseBlock } from "../providers/types";
 
 export type WriteChoice = "allow" | "always" | "deny";
@@ -15,19 +16,22 @@ export class WriteConfirmModal extends Modal {
     app: App,
     private block: ToolUseBlock,
     private onChoice: (choice: WriteChoice) => void,
+    /** An action the agent runs with its own tools: shown in full and allowed one at a time. */
+    private action?: AgentAction,
   ) {
     super(app);
   }
 
   override onOpen(): void {
-    this.titleEl.setText("Claude wants to modify your vault");
+    const { action } = this;
+    this.titleEl.setText(action ? `${action.agent} asks to run an action` : "Claude wants to modify your vault");
     const { contentEl } = this;
     contentEl.addClass("cc-write-confirm");
 
-    const target = this.targetLabel();
-    contentEl.createDiv({ cls: "cc-write-tool", text: `${this.block.name}${target ? ` — ${target}` : ""}` });
+    const target = action ? action.title : this.targetLabel();
+    contentEl.createDiv({ cls: "cc-write-tool", text: `${action?.kind ?? this.block.name}${target ? ` — ${target}` : ""}` });
 
-    const preview = this.contentPreview();
+    const preview = action ? action.detail : this.contentPreview();
     if (preview) contentEl.createEl("pre", { cls: "cc-write-preview", text: preview });
 
     const buttons = contentEl.createDiv({ cls: "cc-write-buttons" });
@@ -40,7 +44,7 @@ export class WriteConfirmModal extends Modal {
       });
     };
     mk("Allow", "allow", true);
-    mk("Allow for this session", "always");
+    if (!action) mk("Allow for this session", "always");
     mk("Deny", "deny");
   }
 

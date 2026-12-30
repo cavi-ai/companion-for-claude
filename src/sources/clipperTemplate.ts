@@ -66,7 +66,7 @@ export function clipperTemplateFor(schema: SourceTypeSchema, opts: ClipperTempla
   const properties: ClipperProperty[] = [
     // Literal type: the clip lands pre-typed; detectType trusts this stamp.
     { name: "type", value: schema.type, type: "text" },
-    // The clip URL drives provenance and (legacy) video detection.
+    // The clip URL drives provenance and video detection.
     { name: "source", value: "{{url}}", type: "text" },
     // Lets enrichment tell clips made with a stale template apart from current ones.
     { name: "schema_version", value: String(schema.version), type: "number" },

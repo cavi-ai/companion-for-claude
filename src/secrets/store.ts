@@ -1,12 +1,8 @@
 // Credential storage. Secrets belong in Obsidian's OS-encrypted secret store,
 // never in data.json — that file lives inside the vault and rides vault sync.
 
-import { requireApiVersion } from "obsidian";
 import type { App } from "obsidian";
 import type { PluginSettings } from "../types";
-
-/** 1.11.4 shipped the API storing plaintext in localStorage; 1.11.5 encrypts at rest. */
-export const MIN_SECRET_API = "1.11.5";
 
 export type SecretField =
   | "apiKey"
@@ -51,7 +47,7 @@ interface SecretStorageApi {
 }
 
 /**
- * Adapter over app.secretStorage, gated on the version that encrypts at rest.
+ * Adapter over app.secretStorage.
  * The backend can fail without the API saying so — Obsidian documents neither a
  * capability check nor what Linux does without kwallet/gnome-libsecret — so every
  * write is confirmed by reading it back, and every call is failure-tolerant.
@@ -68,7 +64,7 @@ export function createSecretStore(app: App): SecretStore {
     }
   };
   return {
-    available: () => requireApiVersion(MIN_SECRET_API) && !!api(),
+    available: () => !!api(),
     get: read,
     set: (id, value) => {
       try {
@@ -82,7 +78,7 @@ export function createSecretStore(app: App): SecretStore {
   };
 }
 
-/** A store that is never available — the pre-1.11.5 path. */
+/** A store that is never available. */
 export function unavailableStore(): SecretStore {
   return { available: () => false, get: () => null, set: () => false };
 }

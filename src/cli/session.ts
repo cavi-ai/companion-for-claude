@@ -315,6 +315,9 @@ export class CliSession implements AgentTurnRunner {
       case "retry":
         turn.handlers.onNotice?.(`Retrying (${ev.attempt}) — ${ev.error}`);
         return;
+      case "notice":
+        turn.handlers.onNotice?.(ev.text);
+        return;
       case "toolUse": {
         const seen = turn.pending.has(ev.block.id);
         turn.pending.set(ev.block.id, ev.block);

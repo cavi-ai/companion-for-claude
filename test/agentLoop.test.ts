@@ -68,6 +68,21 @@ describe("runAgentTurn", () => {
     await expect(turn).resolves.toMatchObject({ text: "Working", aborted: true });
   });
 
+  it("stops on a refusal without running the tool calls streamed before it", async () => {
+    const refusal = { category: "cyber", explanation: null };
+    const execute = vi.fn(async (b: ToolUseBlock) => okResult(b.id));
+    const stream: AgentTurnDeps["stream"] = async (_req, handlers) => {
+      handlers.onText("Partial");
+      handlers.onToolUse?.(use("t1"));
+      handlers.onRefusal?.(refusal);
+      handlers.onStopReason?.("refusal");
+      handlers.onDone?.("Partial");
+    };
+    const r = await runAgentTurn({ stream, execute, maxIterations: 10 }, baseReq, { onText: vi.fn() });
+    expect(r).toEqual({ text: "Partial", trace: [], refusal });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("plain answer: one iteration, no tools executed", async () => {
     const { deps: d, calls, execute } = deps([{ text: "hello", stopReason: "end_turn" }]);
     const onText = vi.fn();

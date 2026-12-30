@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { buildSkillEntries, renderRegistry } from "../tools/skill-registry-lib.mjs";
 import { SKILLS } from "../src/workflows/skillRegistry.generated";
 
-const pluginDir = fileURLToPath(new URL("../../claude-plugin/", import.meta.url));
+const pluginDir = fileURLToPath(new URL("../../agent-plugin/", import.meta.url));
 const present = existsSync(`${pluginDir}capabilities.json`);
 
 describe.skipIf(!present)("generated skill registry", () => {

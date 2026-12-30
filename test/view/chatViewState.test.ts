@@ -9,6 +9,10 @@ import type ClaudeCompanionPlugin from "../../src/main";
 import { DEFAULT_SETTINGS } from "../../src/types";
 import { ChatView } from "../../src/view/ChatView";
 import { conversationFakes } from "../fakes/conversations";
+import { CHOSEN_MODEL, noPrices, reportedCatalogs } from "../fakes/modelCatalogs";
+import { ModelCatalog } from "../../src/models/catalog";
+import { ModelCatalogSource } from "../../src/view/chat/modelCatalog";
+import type { ComposerHost } from "../../src/view/chat/hosts";
 
 const fakeElement = (): HTMLElement => new FakeElement() as unknown as HTMLElement;
 
@@ -45,8 +49,9 @@ function statePlugin(overrides: Partial<Record<string, unknown>> = {}, fakes = c
   const provider = { id: "anthropic", hasCredentials: () => true };
   return {
     settings: fakes.settings,
+    modelCatalogs: reportedCatalogs, modelPrices: noPrices,
     router: () => ({
-      chatProvider: () => ({ provider, model: DEFAULT_SETTINGS.model }),
+      chatProvider: () => ({ provider, model: CHOSEN_MODEL }),
       chatBackend: "claude",
       chatCapabilities: () => ({ agentActions: false, claudeControls: true, metered: true, local: false, cli: false }),
     }),
@@ -86,7 +91,7 @@ interface Seam {
 function buildView(plugin: ClaudeCompanionPlugin): Seam {
   const view = new ChatView(new WorkspaceLeaf(new App()), plugin);
   const seam = view as unknown as Seam;
-  seam.controls = defaultChatControls(DEFAULT_SETTINGS.model);
+  seam.controls = defaultChatControls(CHOSEN_MODEL);
   seam.messagesEl = fakeElement();
   seam.sendBtn = fakeElement() as unknown as HTMLButtonElement;
   seam.usageEl = fakeElement();
@@ -99,6 +104,28 @@ function buildView(plugin: ClaudeCompanionPlugin): Seam {
   seam.renderEmptyState = () => undefined;
   return seam;
 }
+
+describe("chat model picker", () => {
+  it("lists the local models its catalog's source reports without asking the provider itself", async () => {
+    const listModels = vi.fn(async () => ["asked-directly"]);
+    const local = new ModelCatalog({ source: { identity: () => "ollama", scope: () => "ollama", list: async () => [{ id: "reported-local", label: "reported-local" }] } });
+    const plugin = statePlugin({ modelCatalogs: () => ({ ...reportedCatalogs(), local }), router: () => ({ ollama: { listModels } }) });
+    plugin.settings.ollamaModel = "";
+    const source = new ModelCatalogSource(plugin as unknown as ComposerHost, () => CHOSEN_MODEL, false);
+    await source.refresh(() => {});
+    expect(source.snapshot().find((group) => group.backend === "local")?.choices).toEqual([{ value: "ollama:reported-local", label: "reported-local" }]);
+    expect(listModels).not.toHaveBeenCalled();
+  });
+});
+
+describe("ChatView context gauge", () => {
+  it("sizes the gauge to the window the provider reported for the selected model", () => {
+    const seam = buildView(statePlugin());
+    seam.controls = defaultChatControls("claude-haiku-5-5");
+    (seam as unknown as { updateUsageBar(): void }).updateUsageBar();
+    expect((seam.usageEl as unknown as FakeElement).textContent).toMatch(/\/ 1(\.0)?M ctx/);
+  });
+});
 
 describe("ChatView per-leaf conversation state", () => {
   function mediaView() {
@@ -315,7 +342,7 @@ describe("ChatView per-leaf conversation state", () => {
         context: { activeNote: false, selection: false, linkedNotes: false, searchVault: false },
       },
       router: () => ({
-        chatProvider: () => ({ provider, model: DEFAULT_SETTINGS.model }),
+        chatProvider: () => ({ provider, model: CHOSEN_MODEL }),
         chatBackend: "claude",
         chatCapabilities: () => ({ agentActions: false, claudeControls: true, metered: true, local: false, cli: false }),
         chatToolCapable: async () => false,
@@ -706,6 +733,40 @@ describe("Resume transport ownership", () => {
     });
     expect(sessionDuringRequest).toBe(want);
     expect(view.resumeCliSessionId).toBeNull();
+  });
+
+  it.each([
+    { receiptSession: "receipt-session", scope: "current", want: "receipt-session" },
+    { receiptSession: "receipt-session", scope: "previous", want: null },
+    { receiptSession: "receipt-session", scope: undefined, want: null },
+    { receiptSession: undefined, scope: "current", want: "conversation-session" },
+    { receiptSession: undefined, scope: "previous", want: null },
+  ])("resumes ACP session $want for scope $scope", async ({ receiptSession, scope, want }) => {
+    const protocol = { sessionScope: "current" };
+    const router = () => ({ chatCapabilities: () => ({ cli: true, cliBackend: "acp-cli" }), acpCli: { backend: { protocol } } });
+    const view = buildView(statePlugin({ router })) as Seam & {
+      resumeInterruptedTurn(conversation: Conversation): Promise<void>;
+      currentResumeCliSessionId(): string | null;
+      run: () => Promise<boolean>;
+    };
+    view.conversationId = "conversation";
+    const attempts: Array<string | null> = [];
+    view.run = async () => {
+      attempts.push(view.currentResumeCliSessionId());
+      protocol.sessionScope = "changed-during-turn";
+      attempts.push(view.currentResumeCliSessionId());
+      return true;
+    };
+    await view.resumeInterruptedTurn({
+      id: "conversation", title: "Chart discussion", createdAt: 1, updatedAt: 1,
+      cliSessionId: "conversation-session", messages: [{ role: "user", content: "Compare the chart" }],
+      ...(scope ? { cliSessionScope: scope } : {}),
+      activeTurn: {
+        id: "turn", state: "interrupted", backend: "acp-cli", model: "model", mode: "ask", userMessageIndex: 0, createdAt: 1, updatedAt: 1,
+        ...(receiptSession ? { cliSessionId: receiptSession, ...(scope ? { cliSessionScope: scope } : {}) } : {}),
+      },
+    });
+    expect(attempts).toEqual([want, null]);
   });
 });
 

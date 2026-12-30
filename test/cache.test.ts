@@ -57,8 +57,8 @@ describe("withCacheControl — messages", () => {
     const messages = [user("first"), assistant("reply"), user("second")];
     const r = withCacheControl({ system: "s", messages });
     expect(r.messages[2]).toEqual({ role: "user", content: [{ type: "text", text: "second", cache_control: EPHEMERAL }] });
-    // earlier messages untouched
-    expect(r.messages[0]).toEqual(user("first"));
+    // an earlier user message has the same shape without the breakpoint
+    expect(r.messages[0]).toEqual(user([{ type: "text", text: "first" }]));
     expect(r.messages[1]).toEqual(assistant("reply"));
     expect(messages[2]).toEqual(user("second")); // input not mutated
   });

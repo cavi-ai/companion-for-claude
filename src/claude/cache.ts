@@ -5,7 +5,7 @@
 // previous cache (0.1× input rate) and extends it (1.25× on the new suffix).
 
 import type { SystemBlock } from "../providers/auth";
-import type { AnthropicToolDef, ApiMessage, ContentBlock, TextBlock } from "../providers/types";
+import type { ApiMessage, ContentBlock, TextBlock } from "../providers/types";
 
 const EPHEMERAL = { type: "ephemeral" } as const;
 
@@ -13,13 +13,13 @@ type Cacheable<T> = T & { cache_control?: typeof EPHEMERAL };
 
 export interface CachedRequestParts {
   system: Cacheable<SystemBlock>[] | undefined;
-  tools?: Cacheable<AnthropicToolDef>[];
+  tools?: Cacheable<object>[];
   messages: Array<{ role: ApiMessage["role"]; content: string | Cacheable<ContentBlock>[] }>;
 }
 
 export interface RequestParts {
   system: string | SystemBlock[] | undefined;
-  tools?: AnthropicToolDef[];
+  tools?: object[];
   messages: ApiMessage[];
 }
 
@@ -47,6 +47,10 @@ function markLast<T extends object>(items: T[]): Cacheable<T>[] {
   return items.map((item, i) => (i === items.length - 1 ? { ...item, cache_control: EPHEMERAL } : item));
 }
 
+/**
+ * Every user message is sent as blocks, marked or not, so it reads the same in the next request:
+ * a thinking block is only valid after the exact messages it was produced from.
+ */
 function markLatestUserMessage(messages: ApiMessage[]): CachedRequestParts["messages"] {
   let target = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -56,14 +60,15 @@ function markLatestUserMessage(messages: ApiMessage[]): CachedRequestParts["mess
     }
   }
   return messages.map((m, i) => {
-    if (i !== target) return m;
-    if (typeof m.content === "string") {
-      if (m.content.trim().length === 0) return m; // empty text blocks are rejected by the API
-      const block: Cacheable<TextBlock> = { type: "text", text: m.content, cache_control: EPHEMERAL };
-      return { role: m.role, content: [block] };
+    if (m.role !== "user") return m;
+    let content = m.content;
+    if (typeof content === "string") {
+      if (content.trim().length === 0) return m; // empty text blocks are rejected by the API
+      const block: TextBlock = { type: "text", text: content };
+      content = [block];
     }
-    if (m.content.length === 0) return m;
-    return { role: m.role, content: markLast(m.content) };
+    if (i !== target || content.length === 0) return { role: m.role, content };
+    return { role: m.role, content: markLast(content) };
   });
 }
 

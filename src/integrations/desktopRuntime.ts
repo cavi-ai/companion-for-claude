@@ -3,7 +3,7 @@ import {
   MARKETPLACE_NAME,
   OBSIDIAN_AGENT_PLUGIN_ID,
   claudeDesktopConfigPath,
-  claudeCodeSetupPlan,
+  claudeExecutableCandidates,
   parseClaudeVersion,
   parseMarketplaceList,
   parsePluginList,
@@ -15,7 +15,10 @@ import {
   type DesktopPlatform,
   type ProbeResult,
 } from "./desktop";
+import { INSTALL_RECORD, NODE_MISSING, isManifest, manifestVersion, parseInstallPreview, recordedFiles, releaseFilePath, type AgentHostInspection, type AgentInstallInspection, type AgentInstallPreview, type AgentRelease, type AgentReleaseRevision, type InstallerHost } from "./agentInstaller";
+import { hostInstall, installerHost, installerHosts, type InstallerInstall } from "./hosts";
 import type { ManagedProcessPort } from "../build/desktopExecutor";
+import { createNodeCliRuntime, type CliRuntime } from "../cli/runtime";
 import {
   EXTENSION_FILE_NAME,
   EXTENSION_VERSION,
@@ -27,7 +30,6 @@ import {
   connectorScriptPath,
   refreshedConnectionBody,
   vaultConnectionFilePath,
-  withoutLegacyBridgeEntry,
   type ConnectionVault,
 } from "./desktopExtension";
 import {
@@ -132,6 +134,10 @@ export interface DesktopRuntimeOptions {
   tempDir?: string | undefined;
   /** Open a file with the app the OS registers for it. */
   openPath?: ((path: string) => Promise<void>) | undefined;
+  /** Finds a command and its version on the PATH the CLI chat backends use. */
+  locate?: CliRuntime["locate"];
+  /** Downloads the newest obsidian-agent release. */
+  agentRelease?: (() => Promise<AgentRelease>) | undefined;
 }
 
 interface ProcessStreamLike {
@@ -249,9 +255,6 @@ export interface ClaudeDesktopInstallResult {
   /** The user-only file the extension reads the bridge URL and token from. */
   connectionPath: string;
   configPath: string;
-  /** Set when the mcp-remote entry earlier versions wrote was removed from the config. */
-  backupPath: string | null;
-  legacyRemoved: boolean;
 }
 
 export interface TerminalLaunchResult {
@@ -273,12 +276,6 @@ const parseLooseVersion = (stdout: string): ProbeResult => {
 };
 
 export { claudeDesktopConfigPath } from "./desktop";
-
-/** Candidate `claude` executables: PATH first, then every documented install location. */
-export function claudeExecutableCandidates(platform: DesktopPlatform, homeDir: string): string[] {
-  if (platform === "win32") return ["claude", `${homeDir}\\.local\\bin\\claude.exe`];
-  return ["claude", `${homeDir}/.local/bin/claude`, "/usr/local/bin/claude", "/opt/homebrew/bin/claude"];
-}
 
 export class DesktopRuntime {
   private claudeExecutable = "claude";
@@ -410,7 +407,7 @@ export class DesktopRuntime {
   async setupClaudeCode(): Promise<ClaudeCodeInspection> {
     const before = await this.inspectClaudeCode();
     const target = this.claudeCodeTarget();
-    const plan = claudeCodeSetupPlan(before, this.options.platform, target);
+    const plan = hostInstall("claude-code", "marketplace").plan(before, this.options.platform, target);
     const bridge = this.options.bridge ?? DISABLED_BRIDGE;
     const vault = this.options.vault;
     if (target && vault && plan.some((command) => command.args[0] === "mcp")) {
@@ -431,11 +428,85 @@ export class DesktopRuntime {
     return after;
   }
 
+  async inspectAgentInstalls(): Promise<AgentInstallInspection> {
+    const find = async (binary: string) => (await this.options.locate?.(binary)) ?? null;
+    const [node, hosts] = await Promise.all([
+      find("node"),
+      Promise.all(installerHosts().map(async ({ chat, install }) => {
+        const [found, agent] = await Promise.all([find(chat.binary), this.inspectAgentFolder(install)]);
+        return { host: install.host, version: found?.version ?? null, ...agent };
+      })),
+    ]);
+    return { node: node !== null, hosts };
+  }
+
+  /** Installed means the host's folder holds the installer's record and every file it names. */
+  private async inspectAgentFolder({ host, folder }: InstallerInstall): Promise<Pick<AgentHostInspection, "installed" | "agentVersion">> {
+    const read = (path: string) => this.options.fs.read([this.options.homeDir.replace(/[\\/]+$/, ""), ...folder, ...path.split("/")].join(this.separator()));
+    try {
+      const record = await read(INSTALL_RECORD);
+      const files = record === null ? [] : recordedFiles(host, record);
+      const bodies = await Promise.all(files.map(read));
+      if (files.length === 0 || bodies.includes(null)) return { installed: false };
+      const manifest = bodies[files.findIndex(isManifest)];
+      const agentVersion = manifest ? manifestVersion(manifest) : undefined;
+      return { installed: true, ...(agentVersion ? { agentVersion } : {}) };
+    } catch (e) {
+      console.debug("Claude Companion: obsidian-agent install record read failed", e);
+      return { installed: false };
+    }
+  }
+
+  async previewAgentInstall(host: InstallerHost, approve: (release: AgentReleaseRevision) => Promise<boolean>, signal: AbortSignal): Promise<AgentInstallPreview | null> {
+    signal.throwIfAborted();
+    const node = await this.installerNode();
+    signal.throwIfAborted();
+    if (!this.options.agentRelease) throw new DesktopIntegrationError("Download obsidian-agent", "This device cannot download obsidian-agent.");
+    const { files, ...release } = await this.options.agentRelease();
+    signal.throwIfAborted();
+    if (!(await approve(release))) return null;
+    for (const [path, data] of Object.entries(files)) {
+      signal.throwIfAborted();
+      await this.options.fs.writeBinary(this.releasePath(release, path), data);
+    }
+    signal.throwIfAborted();
+    return { host, release, ...parseInstallPreview(await this.runInstaller(host, node, release)) };
+  }
+
+  /** Runs the previewed release's installer with the hash the user confirmed; it writes only if the plan still matches. */
+  async applyAgentInstall(preview: AgentInstallPreview, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    const node = await this.installerNode();
+    signal.throwIfAborted();
+    await this.runInstaller(preview.host, node, preview.release, preview.hash);
+  }
+
+  private releasePath(release: AgentReleaseRevision, path?: string): string {
+    return releaseFilePath(this.options.platform, this.options.homeDir, this.options.env ?? {}, release, path);
+  }
+
+  private async installerNode(): Promise<string> {
+    const node = await this.options.locate?.("node");
+    if (!node) throw new DesktopIntegrationError("Install obsidian-agent", NODE_MISSING);
+    return node.executable;
+  }
+
+  private async runInstaller(host: InstallerHost, node: string, release: AgentReleaseRevision, confirm?: string): Promise<string> {
+    let stdout = "";
+    for (const command of installerHost(host).install.plan({ node, script: this.releasePath(release), ...(confirm ? { confirm } : {}) })) {
+      try {
+        ({ stdout } = await this.options.exec.run(command.executable, command.args, { ...COMMAND_OPTIONS, timeoutMs: 30_000 }));
+      } catch (cause) {
+        throw commandError(command.stage, cause);
+      }
+    }
+    return stdout;
+  }
+
   /**
    * Hand Claude Desktop the vault extension: write the connection file the
-   * extension reads (bridge URL and token, user-only), write the bundle, open it
-   * so Claude Desktop shows its install dialog, then drop the mcp-remote entry
-   * earlier versions wrote into Claude Desktop's config.
+   * extension reads (bridge URL and token, user-only), write the bundle, and open it
+   * so Claude Desktop shows its install dialog. Claude Desktop's config is not touched.
    */
   async installClaudeDesktop(input: ClaudeDesktopInstallInput): Promise<ClaudeDesktopInstallResult> {
     const stage = "Install the Claude Desktop extension";
@@ -454,20 +525,14 @@ export class DesktopRuntime {
     } catch (cause) {
       throw commandError(stage, new Error(`${cause instanceof Error ? cause.message : String(cause)}. Open ${bundlePath} with Claude Desktop.`));
     }
-    const cleaned = withoutLegacyBridgeEntry(await this.options.fs.read(configPath));
-    let backupPath: string | null = null;
-    if (cleaned !== null) {
-      backupPath = await this.options.fs.backup(configPath);
-      await this.options.fs.atomicWrite(configPath, cleaned);
-    }
-    return { bundlePath, connectionPath, configPath, backupPath, legacyRemoved: cleaned !== null };
+    return { bundlePath, connectionPath, configPath };
   }
 
   /**
    * Keep the connectors on this vault's running bridge: when the connection
    * file names this vault, write the current address and token if they changed,
-   * and replace a connector script an earlier version wrote. True when anything
-   * was written.
+   * and replace a connector script that differs from this build's. True when
+   * anything was written.
    */
   async refreshConnection(input: BridgeConnectionInput): Promise<boolean> {
     if (!input.token.trim()) return false;
@@ -602,6 +667,7 @@ export async function createNodeDesktopRuntime(
   env: Record<string, string | undefined>,
   bridge?: BridgeSetupInput,
   vault?: ConnectionVault,
+  agentRelease?: () => Promise<AgentRelease>,
 ): Promise<DesktopRuntime> {
   // Obsidian's renderer exposes Node through Electron's require boundary.
   // Leaving dynamic `import("node:…")` in the CJS bundle delegates it to
@@ -687,7 +753,10 @@ export async function createNodeDesktopRuntime(
     if (failure) throw new Error(failure);
   };
 
-  return new DesktopRuntime({ exec, fs: desktopFs, platform, homeDir, env, execDir, bridge, vault, tempDir: os.tmpdir(), openPath });
+  let cliRuntime: CliRuntime | undefined;
+  const locate = async (binary: string) => (await (cliRuntime ??= createNodeCliRuntime()).locate?.(binary)) ?? null;
+
+  return new DesktopRuntime({ exec, fs: desktopFs, platform, homeDir, env, execDir, bridge, vault, tempDir: os.tmpdir(), openPath, locate, agentRelease });
 }
 
 export function createNodeManagedProcessPort(): ManagedProcessPort {

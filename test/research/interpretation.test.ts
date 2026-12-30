@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { upsertInterpretation } from "../../src/research/interpretation";
+import { evidenceBody, upsertInterpretation } from "../../src/research/interpretation";
 
 const evidenceNote = [
   "---",
@@ -15,6 +15,21 @@ const evidenceNote = [
 ].join("\n");
 
 describe("upsertInterpretation", () => {
+  it("edits only the reading after the anchor and keeps quoted text and YAML intact", () => {
+    const header = '---\r\ntitle: "Interpretation: results"\r\ntype: evidence\r\n---\r\n';
+    const body = "# Evidence\r\n\r\n> Interpretation: original\r\n> second line\r\n\r\n^excerpt\r\n\r\nInterpretation: Old\r\n\r\n> [!note] Personal\r\n";
+    const saved = upsertInterpretation(header + body, "New");
+    expect(saved).toBe(header + body.replace("Old", "New"));
+    expect(evidenceBody(saved.slice(header.length))).toMatchObject({ excerpt: "Interpretation: original\nsecond line", interpretation: "New" });
+  });
+
+  it("inserts before personal annotations and excludes unrelated quotes on both sides", () => {
+    const original = "> Preface\n\n> First\n> Second\n\n^excerpt\n\n> [!note] Personal\n";
+    const updated = upsertInterpretation(original, "Result");
+    expect(updated).toBe(original.replace("> [!note]", "Interpretation: Result\n\n> [!note]"));
+    expect(evidenceBody(updated).excerpt).toBe("First\nSecond");
+  });
+
   it("appends an Interpretation block after the excerpt anchor", () => {
     const out = upsertInterpretation(evidenceNote, "Refocus is costly after interruption.");
     expect(out).toContain("^excerpt\n\nInterpretation: Refocus is costly after interruption.\n");
@@ -35,6 +50,14 @@ describe("upsertInterpretation", () => {
     expect(out).toContain("Interpretation: Condensed.");
     expect(out).toContain("## Notes\nkeep me");
     expect(out).not.toContain("line two");
+  });
+
+  it.each(["\n", "\r\n"])("reopens and replaces every interpretation paragraph with %j line endings", (eol) => {
+    const body = ["> Excerpt", "", "^excerpt", "", "> [!note] Personal", ""].join(eol);
+    const interpretation = "First paragraph\n\nSecond paragraph";
+    const saved = upsertInterpretation(body, interpretation);
+    expect(evidenceBody(saved).interpretation?.replace(/\r\n/g, "\n")).toBe(interpretation);
+    expect(upsertInterpretation(saved, "Updated")).toBe(body.replace("> [!note]", `Interpretation: Updated${eol}${eol}> [!note]`));
   });
 
   it("writes dollar sequences literally when replacing", () => {

@@ -6,11 +6,13 @@ import type ClaudeCompanionPlugin from "../main";
 import type { SemanticController } from "../semantic/controller";
 import { BUILTIN_EMBEDDING_MODELS, builtinModelById } from "../semantic/transformers/model";
 import type { PluginSettings } from "../types";
+import { ollamaKey } from "../providers/localModels";
+import { CHOOSE_MODEL } from "../view/chat/modelCatalog";
 import { cachedModelHint, selectEmbedding, showCachedModelHint } from "./actions";
 import { renderIndexRebuild, setSemanticActionBusy } from "./semanticRebuild";
 
 export interface SemanticItemsContext {
-  plugin: Pick<ClaudeCompanionPlugin, "activity" | "router" | "saveSettings" | "settings"> & {
+  plugin: Pick<ClaudeCompanionPlugin, "activity" | "modelCatalogs" | "router" | "saveSettings" | "settings"> & {
     semantic: () => Pick<SemanticController, "builtinEmbedder" | "builtinModelCached" | "clearBuiltinModel" | "indexer" | "invalidateIndexer" | "rebuildSemanticIndex" | "buildProgress" | "subscribeBuildProgress">;
   };
   /** Re-render the settings page. */
@@ -154,55 +156,44 @@ export function semanticItems(ctx: SemanticItemsContext): SettingGroupItem[] {
     },
     {
       name: "Ollama embedding model",
-      desc: "An Ollama embedding model. Pull one first, e.g. `ollama pull nomic-embed-text`.",
+      desc: "An embedding model your Ollama server has pulled.",
       visible: () => enabled() && plugin.settings.embeddingEngine === "ollama",
       render: (setting) => {
         setting.addDropdown((dd) => {
-          const cur = plugin.settings.embeddingModel || "nomic-embed-text";
+          const cur = plugin.settings.embeddingModel;
           // Always show the current selection; the running server's models are
           // added asynchronously below.
-          dd.addOption(cur, cur);
+          dd.addOption(cur, cur || `${CHOOSE_MODEL}…`);
           dd.setValue(cur).onChange(async (v) => {
-            plugin.settings.embeddingModel = v.trim() || "nomic-embed-text";
+            plugin.settings.embeddingModel = v.trim();
             await plugin.saveSettings();
           });
-          void plugin
-            .router()
-            .ollama.listModels()
-            .then((models) => {
-              for (const m of models) if (m !== cur) dd.addOption(m, m);
-            })
-            .catch(() => {
-              /* Ollama not reachable — leave just the current value. */
-            });
+          const catalog = plugin.modelCatalogs().local;
+          void catalog.refresh().then(() => {
+            for (const { id, label } of catalog.models()) if (ollamaKey(id) !== ollamaKey(cur)) dd.addOption(id, label);
+          });
         });
       },
     },
     {
       name: "Endpoint embedding model",
-      desc: "An embedding model the OpenAI-compatible endpoint (configured under Local models) serves, e.g. text-embedding-nomic-embed-text-v1.5.",
+      desc: "An embedding model the OpenAI-compatible endpoint (configured under Local models) serves.",
       visible: () => enabled() && plugin.settings.embeddingEngine === "custom",
       render: (setting) => {
         setting.addDropdown((dd) => {
           const cur = plugin.settings.openaiCompatEmbeddingModel;
           // Always show the current selection; the endpoint's models are added
           // asynchronously below.
-          if (cur) dd.addOption(cur, cur);
-          else dd.addOption("", "Not set — pick one once detected");
+          dd.addOption(cur, cur || `${CHOOSE_MODEL}…`);
           dd.setValue(cur).onChange(async (v) => {
             plugin.settings.openaiCompatEmbeddingModel = v.trim();
             await plugin.saveSettings();
             plugin.semantic().invalidateIndexer();
           });
-          void plugin
-            .router()
-            .openaiCompat.listModels()
-            .then((models) => {
-              for (const m of models) if (m !== cur) dd.addOption(m, m);
-            })
-            .catch(() => {
-              /* Endpoint not reachable — leave just the current value. */
-            });
+          const catalog = plugin.modelCatalogs().custom;
+          void catalog.refresh().then(() => {
+            for (const { id, label } of catalog.models()) if (id !== cur) dd.addOption(id, label);
+          });
         });
       },
     },

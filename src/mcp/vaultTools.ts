@@ -4,7 +4,7 @@ import type { OntologyRegistry } from "../ontology/registry";
 import type { SemanticSearch } from "../context/hybridSearch";
 import { ResearchRepository } from "../research/repository";
 import { createResearchRepository } from "../research/repositoryFactory";
-import { RESEARCH_TOOL_ALIASES, ResearchTools, type ZoteroResolve } from "../research/tools";
+import { ResearchTools, type ZoteroResolve } from "../research/tools";
 import { advertise, type ToolRecord } from "./toolRecord";
 import { captureWebSource, type WebCapture } from "../research/webCapture";
 import { requestUrlCaptureIo } from "../web/requestFetch";
@@ -62,7 +62,7 @@ export interface VaultToolsOptions {
   /** Semantic neighbours of a note; absent disables related_notes. */
   related?: ((path: string, k: number) => Promise<{ path: string; score: number }[]>) | undefined;
   /** Enrichment pipeline for newly imported research sources; absent imports stay unenriched. */
-  enrichSource?: ((path: string) => Promise<void>) | undefined;
+  enrichSource?: ((path: string) => Promise<boolean | void>) | undefined;
   /** Memory write-back; absent disables memory_record. `source`, when set, overrides the caller's. */
   memoryRecord?: {
     enabled: () => boolean;
@@ -173,8 +173,7 @@ export class VaultTools {
   }
 
   private record(name: string): ToolRecord | undefined {
-    const canonical = RESEARCH_TOOL_ALIASES[name] ?? name;
-    return this.records().find((candidate) => candidate.def.name === canonical);
+    return this.records().find((candidate) => candidate.def.name === name);
   }
 
   private profileError(name: string): string | undefined {

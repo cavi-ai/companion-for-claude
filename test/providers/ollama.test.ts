@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 
 const { requestUrlMock } = vi.hoisted(() => ({ requestUrlMock: vi.fn() }));
 vi.mock("obsidian", () => ({ requestUrl: requestUrlMock }));
@@ -33,6 +33,22 @@ function streamResponse(chunks: string[]): { res: Response; cancel: ReturnType<t
 afterEach(() => {
   requestUrlMock.mockReset();
   vi.unstubAllGlobals();
+});
+
+it("only offers chat models during setup and rejects an embedding-only connection", async () => {
+  const provider = new OllamaProvider("http://localhost:11434", "qwen");
+  const tags = { status: 200, json: { models: [{ name: "embed" }, { name: "qwen" }] } };
+  requestUrlMock.mockResolvedValueOnce(tags)
+    .mockResolvedValueOnce({ status: 200, json: { capabilities: ["embedding"] } })
+    .mockResolvedValueOnce({ status: 200, json: { capabilities: ["completion"] } })
+    .mockResolvedValueOnce(tags);
+  await expect(provider.listChatModels()).resolves.toEqual(["qwen"]);
+  await expect(provider.test("embed")).resolves.toMatchObject({ ok: false });
+});
+
+it("reports each valid Ollama model once for setup and dropdowns", async () => {
+  requestUrlMock.mockResolvedValueOnce({ status: 200, json: { models: [{ name: "model:small" }, { name: " model:small " }, null, {}, { name: "model:large" }] } });
+  await expect(new OllamaProvider("http://x", "m").listModels()).resolves.toEqual(["model:small", "model:large"]);
 });
 
 describe("OllamaProvider — stream", () => {
@@ -105,5 +121,34 @@ describe("OllamaProvider — capabilities cache", () => {
     await provider.capabilities("llama3.1");
     await provider.capabilities("llama3.1");
     expect(requestUrlMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("OllamaProvider without a chosen model", () => {
+  beforeEach(() => requestUrlMock.mockReset());
+  const provider = () => new OllamaProvider("http://localhost:11434", "");
+  const blank = { ...req, model: "" };
+
+  it("asks for a chat model instead of sending a request without one", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("window", { fetch });
+    const onError = vi.fn();
+    await provider().stream(blank, { onText: () => {}, onError });
+    expect(onError.mock.calls[0]?.[0]).toMatchObject({ message: expect.stringMatching(/^No Ollama model selected/) });
+    await expect(provider().complete(blank)).rejects.toThrow(/^No Ollama model selected/);
+    expect(await provider().capabilities("")).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(requestUrlMock).not.toHaveBeenCalled();
+  });
+
+  it("asks for an embedding model", async () => {
+    await expect(provider().embed(" ", ["text"])).rejects.toThrow(/^No embedding model selected/);
+    expect(requestUrlMock).not.toHaveBeenCalled();
+  });
+
+  it("does not connect a server until one of its models is chosen", async () => {
+    requestUrlMock.mockResolvedValue({ status: 200, json: { models: [{ name: "served:4b" }] } });
+    expect(await provider().test("")).toEqual({ ok: false, detail: expect.stringMatching(/^No Ollama model selected/) });
+    expect(await provider().test()).toMatchObject({ ok: true });
   });
 });

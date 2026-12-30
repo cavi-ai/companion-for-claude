@@ -18,7 +18,7 @@ export function auditProject(snapshot: ProjectSnapshot): AuditFinding[] {
     severity: "error",
     path: issue.path,
     explanation: `${issue.code}: ${issue.message}`,
-    repair: "Repair the research frontmatter so the note can be parsed into the project graph.",
+    repair: "Report this path for correction in Obsidian. Preserve the original note and its protected fields.",
   }));
   const sources = new Map(snapshot.sources.map((source) => [source.path, source]));
   const claims = new Set(snapshot.claims.map((claim) => claim.path));

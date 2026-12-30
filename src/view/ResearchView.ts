@@ -9,7 +9,7 @@ import { analyzeProjectIntelligence } from "../research/intelligence";
 import { buildResearchAgentPrompt, nextSteps, type NextStep } from "../research/nextSteps";
 import type { ResearchRepository } from "../research/repository";
 import type { ResearchModelStatus } from "../research/researchModel";
-import type { ClaudeModel } from "../types";
+import type { ListedModel } from "../models/catalog";
 import type { RevisionCoordinator } from "../research/revisionCoordinator";
 import { documentSections, type DocumentSections } from "../research/sectionStatus";
 import { isResearchProjectChange } from "../research/workbenchRouting";
@@ -35,11 +35,11 @@ export interface ResearchViewDependencies {
   openDiscovery?(snapshot: ProjectSnapshot): void;
   startFromActiveNote?(): void | Promise<void>;
   researchStatus?(): ResearchModelStatus;
-  claudeModels?(): ClaudeModel[];
+  listedModels?(): ListedModel[];
   openResearchSettings?(): void;
 }
 
-type ResearchViewRepository = Pick<ResearchRepository, "listProjects" | "loadProject" | "loadDraftSections" | "convertDocumentFormat">;
+type ResearchViewRepository = Pick<ResearchRepository, "listProjects" | "loadProject" | "loadDraftSections">;
 
 export class ResearchView extends ItemView {
   private disposeChrome: ((remove?: boolean) => void) | null = null;
@@ -149,7 +149,7 @@ export class ResearchView extends ItemView {
       select.value = snapshot.project.path;
       this.deps.actions.createProject();
     });
-    renderResearchModelChip(row, this.deps.researchStatus?.(), () => this.deps.openResearchSettings?.(), this.deps.claudeModels?.());
+    renderResearchModelChip(row, this.deps.researchStatus?.(), () => this.deps.openResearchSettings?.(), this.deps.listedModels?.());
     if (this.deps.startFromActiveNote) {
       const fromNote = row.createEl("button", { cls: "cc-desk-from-note", text: "From active note", attr: { title: "New project from the note you have open" } });
       fromNote.addEventListener("click", () => void this.deps.startFromActiveNote?.());
@@ -311,22 +311,10 @@ export class ResearchView extends ItemView {
     const actions = section.createDiv({ cls: "cc-desk-document-actions" });
     const open = actions.createEl("button", { text: "Open" });
     open.addEventListener("click", () => void this.deps.openPath(document.document.path));
-    if (document.parsed.format === "v1") {
-      const clean = actions.createEl("button", { cls: "mod-cta", text: "Clean up format" });
-      clean.addEventListener("click", () => void this.cleanUp(document.document.path));
-    }
     if (!this.draftPanel || !total) return;
     const toggle = actions.createEl("button", { text: this.sectionsOpen ? "Hide sections" : "Sections", attr: { "aria-expanded": String(this.sectionsOpen) } });
     toggle.addEventListener("click", () => { this.sectionsOpen = !this.sectionsOpen; void this.render(); });
     if (this.sectionsOpen) this.draftPanel.render(section.createDiv({ cls: "cc-desk-sections" }), snapshot, document.document, document.parsed);
-  }
-
-  private async cleanUp(path: string): Promise<void> {
-    try {
-      const converted = await this.repository.convertDocumentFormat(path);
-      new Notice(`Cleaned up ${converted} section${converted === 1 ? "" : "s"}.`);
-    } catch (error) { new Notice(sanitizeLoadError(error)); }
-    await this.render();
   }
 
   private renderSources(root: HTMLElement, snapshot: ProjectSnapshot): void {

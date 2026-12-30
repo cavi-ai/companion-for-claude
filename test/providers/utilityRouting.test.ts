@@ -198,6 +198,7 @@ describe("UtilityRouting.backendLabel", () => {
     expect(labelFor(approved)).toBe("Claude (Anthropic API) · claude-x");
     expect(labelFor(configured)).toBe("Ollama · m1");
     expect(labelFor({ ...configured, provider: { id: "openai-compat", label: "Custom" } } as unknown as RuntimeUtilitySelection)).toBe("OpenAI-compatible endpoint · m1");
+    expect(labelFor({ ...configured, model: "", provider: { id: "openai-compat", label: "Custom" } } as unknown as RuntimeUtilitySelection)).toBe("OpenAI-compatible endpoint · no model selected");
   });
 });
 

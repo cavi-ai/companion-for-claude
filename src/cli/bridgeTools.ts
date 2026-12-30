@@ -5,15 +5,24 @@ import { resultText, type McpToolDef, type ToolResult } from "../mcp/protocol";
 import type { ToolRegistry } from "../mcp/server";
 import type { ToolUseBlock } from "../providers/types";
 import { CLI_PERMISSION_TOOL, cliToolName, stripCliToolName } from "./argv";
+import type { AgentAction } from "./backends/types";
 
 export interface InteractiveToolDeps {
   confirmWrite(block: ToolUseBlock): Promise<boolean>;
   proposeEdit(block: ToolUseBlock): Promise<string>;
+  /** Asks about an action an agent runs with its own tools; absent when nobody is there to answer. */
+  confirmAgentAction?: (action: AgentAction) => Promise<boolean>;
 }
 
-/** Claude Code resolves --permission-prompt-tool against tools/list, so the permission tool is listed, not hidden. */
-export const CLI_HIDDEN_TOOLS: ReadonlySet<string> = new Set();
+const CHANGING_KINDS: ReadonlySet<string> = new Set(["edit", "delete", "move", "execute"]);
 
+/** Whether a run may ask the user about an agent action. A run without vault writes refuses the kinds that change files; an unknown kind is asked. */
+export function mayAskAgentAction(run: ToolRunKind, allowWrites: boolean, kind: string): boolean {
+  if (run === "off" || run === "propose") return false;
+  return (run === "chat" && allowWrites) || !CHANGING_KINDS.has(kind);
+}
+
+/** Claude Code resolves --permission-prompt-tool against tools/list, so the permission tool is listed there. */
 export const PERMISSION_PROMPT_MCP_DEF: McpToolDef = {
   name: CLI_PERMISSION_TOOL,
   description: "Internal permission handler for Companion. Never call this tool.",

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   encodeProjectDir,
   listSessionsForVault,
-  type SessionReader,
+  type SessionFiles,
   type SessionFile,
 } from "../src/memory/sessions";
 
@@ -15,7 +15,7 @@ describe("encodeProjectDir", () => {
 });
 
 const line = (o: object) => JSON.stringify(o);
-function fakeReader(files: Record<string, string>, metas: SessionFile[]): SessionReader {
+function fakeReader(files: Record<string, string>, metas: SessionFile[]): SessionFiles {
   return {
     listFiles: async () => metas,
     read: async (path) => files[path] ?? "",
@@ -42,7 +42,7 @@ describe("listSessionsForVault", () => {
   });
 
   it("returns [] when the project dir is absent", async () => {
-    const reader: SessionReader = { listFiles: async () => [], read: async () => "" };
+    const reader: SessionFiles = { listFiles: async () => [], read: async () => "" };
     expect(await listSessionsForVault(reader, vault, root)).toEqual([]);
   });
 });

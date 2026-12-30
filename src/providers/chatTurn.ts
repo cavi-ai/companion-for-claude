@@ -5,6 +5,7 @@ import type { AgentTurnHandlers, AgentTurnResult } from "../agent/loop";
 import type { ErrorHintProvider } from "./errorHints";
 import { fallbackReason, shouldFallbackToLocal, type ChatBackend } from "./fallback";
 import type { CompletionRequest, Provider } from "./types";
+import type { RefusalDetails } from "../types";
 
 /**
  * One streaming completion as a turn result. Settles exactly once — on done, error, abort, or a stream
@@ -14,6 +15,7 @@ export function streamAttempt(provider: Pick<Provider, "stream">, request: Compl
   return new Promise((resolve) => {
     let settled = false;
     let buffer = "";
+    let refusal: RefusalDetails | undefined;
     const finish = (result: AgentTurnResult): void => {
       if (settled) return;
       settled = true;
@@ -40,7 +42,8 @@ export function streamAttempt(provider: Pick<Provider, "stream">, request: Compl
       onError: (err) => fail(err),
       onUsage: (usage) => handlers.onUsage?.(usage),
       onTruncated: () => handlers.onTruncated?.(),
-      onDone: (full) => finish({ text: full, trace: [] }),
+      onRefusal: (details) => { refusal = details; },
+      onDone: (full) => finish({ text: full, trace: [], ...(refusal ? { refusal } : {}) }),
     }).then(() => finish({ text: buffer, trace: [], aborted: true })).catch((error: unknown) => fail(error));
   });
 }

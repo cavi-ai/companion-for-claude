@@ -55,7 +55,8 @@ const DRAFT_ENVELOPE = {
   generatedAt: "outline",
 };
 const DRAFT_SEED = "Provenance preserves continuity.";
-const DRAFT_SECTION = `<!-- cavi:draft-section version=1 meta=${encodeURIComponent(JSON.stringify(DRAFT_ENVELOPE))} fingerprint=fnv1a-${fnv1aHex(DRAFT_SEED)} -->\n${DRAFT_SEED}\n<!-- cavi:draft-section:end id=${DRAFT_ENVELOPE.id} -->`;
+const DRAFT_ENTRY = { ...DRAFT_ENVELOPE, heading: "Continuity claim", fingerprint: `fnv1a-${fnv1aHex(DRAFT_SEED)}` };
+const DRAFT_SECTION = `## ${DRAFT_ENTRY.heading}\n\n${DRAFT_SEED}\n\n\`\`\`claude-provenance\n${JSON.stringify({ version: 2, sections: [DRAFT_ENTRY] }, null, 2)}\n\`\`\``;
 
 const WEEKLY_REVIEW = "## Progress\n\n- Finished the source import for the continuity study.\n- Reviewed two passages against their sources.\n\n## Next\n\n- Draft the white paper introduction.\n- Resolve the open question about mechanism.\n";
 const WEEKLY_EDITS = [
@@ -595,7 +596,7 @@ test.describe("README captures", () => {
       });
 
       test("agent-tool-chips.png", async () => {
-        await resetScene(theme, { chatBackend: "claude-cli", agentModeEnabled: true, model: "claude-sonnet-5-5" });
+        await resetScene(theme, { chatBackend: "claude-cli", agentModeEnabled: true, claudeCodeModel: "claude-sonnet-5-5" });
         const root = await openChat(harness);
         await widen(harness.page, 520);
         const input = root.locator("textarea").first();

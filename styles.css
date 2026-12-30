@@ -586,6 +586,9 @@ body:not(.is-mobile) .cc-user {
   background: var(--cc-border);
   overflow: hidden;
 }
+.cc-usage .cc-gauge.is-hidden {
+  display: none;
+}
 .cc-gauge-fill {
   height: 100%;
   width: 0%;
@@ -2171,6 +2174,7 @@ pre.cc-has-copy:hover .cc-code-copy { opacity: 1; }
    ============================================================ */
 .is-mobile .workspace-leaf-content .view-content.cc-chat-root {
   box-sizing: border-box;
+  max-inline-size: 100vw;
   height: 100%;
   overflow: hidden;
   padding: 0 0 max(0px, var(--view-bottom-spacing, var(--safe-area-inset-bottom, 0px)));
@@ -2559,6 +2563,13 @@ body.is-mobile.keyboard-animating .workspace-leaf-content .view-content.cc-chat-
   overflow-y: auto;
 }
 
+/* What an agent turn is doing, above the tool calls it introduces. */
+.cc-progress-note {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 /* Muted status line under an agent turn (iteration cap, early end). */
 .cc-agent-notice {
   margin-top: 6px;
@@ -2912,6 +2923,16 @@ body.is-mobile.keyboard-animating .workspace-leaf-content .view-content.cc-chat-
 }
 
 .cc-related-link-all:hover { background: var(--background-modifier-hover); }
+
+/* Generated questions keep a portable H1. Collapse the native title
+   only while that heading is present. Focus restores inline renaming. */
+.cc-question-title:has(.HyperMD-header-1, h1) .inline-title:not(:focus-within) {
+  height: 0;
+  min-height: 0;
+  margin-block: 0;
+  padding-block: 0;
+  overflow: hidden;
+}
 
 .cc-research-desk,
 .cc-discovery-modal {
@@ -3871,18 +3892,24 @@ body .cc-canvas-result button.cc-canvas-open { background: var(--cc-accent); col
 .cc-companion-notice .cc-feedback-dismiss { align-self: flex-start; }
 
 /* Models form one searchable list; group headings do not compete with choices. */
-.modal.cc-model-picker { display: flex; flex-direction: column; box-sizing: border-box; width: min(480px, calc(100vw - 24px)); max-height: calc(100vh - 48px); }
+.modal.cc-model-picker { display: flex; flex-direction: column; box-sizing: border-box; width: min(440px, calc(100vw - 24px)); max-height: min(760px, calc(100dvh - 48px)); }
 .cc-model-picker-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 12px; overflow: hidden; }
 .cc-model-search { box-sizing: border-box; width: 100%; min-height: 40px; flex: none; font-size: var(--cc-text-base); }
-.cc-model-groups { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.cc-model-groups { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 2px; }
 .cc-model-group + .cc-model-group { margin-top: 12px; }
-.cc-model-group-title { margin: 0; padding: 6px 8px; font-size: var(--cc-text-sm); font-weight: 600; color: var(--text-muted); }
-.cc-model-options { display: grid; }
-.cc-model-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; min-height: 44px; height: auto; padding: 8px; border: 0; border-radius: 4px; background: transparent; box-shadow: none; text-align: start; white-space: normal; font-size: var(--cc-text-base); }
-.cc-model-option:hover, .cc-model-option[aria-pressed="true"] { background: var(--background-modifier-hover); }
+.cc-model-group-title { margin: 0; padding: 6px 8px; font-size: var(--cc-text-sm); font-weight: 600; color: var(--text-muted); overflow-wrap: anywhere; }
+.cc-model-options { display: grid; grid-template-columns: minmax(0, 1fr); }
+.cc-model-picker button.cc-model-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 36px; height: auto; padding: 6px 8px; border: 0; border-radius: var(--radius-s); background: transparent; box-shadow: none; text-align: start; white-space: normal; font-size: var(--cc-text-base); }
+.cc-model-picker button.cc-model-option:hover { background: var(--background-modifier-hover); }
+.cc-model-picker button.cc-model-option[aria-pressed="true"] { background: var(--background-modifier-active-hover); font-weight: 600; }
+.cc-model-group[data-backend="claude-routes"] .cc-model-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.cc-model-group[data-backend="claude-routes"] button.cc-model-option { justify-content: center; flex: 1 1 auto; background: var(--background-secondary); }
+@media (pointer: coarse) {
+  .cc-model-picker button.cc-model-option { min-height: 44px; }
+}
 .cc-model-option-label { min-width: 0; overflow-wrap: anywhere; }
 .cc-model-option-check { display: inline-flex; flex: none; color: var(--cc-accent-text); }
-.cc-model-picker [hidden], .cc-model-discovery-status:empty { display: none; }
+.cc-model-picker .cc-model-group[hidden], .cc-model-picker button.cc-model-option[hidden], .cc-model-picker [hidden], .cc-model-discovery-status:empty { display: none; }
 .cc-model-discovery-status { color: var(--text-muted); font-size: var(--cc-text-sm); overflow-wrap: anywhere; }
 .cc-model-configure { align-self: flex-start; flex: none; min-height: 40px; height: auto; font-size: var(--cc-text-base); }
 .is-mobile .cc-chat-root .cc-controls { display: none; }

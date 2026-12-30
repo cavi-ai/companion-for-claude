@@ -1,6 +1,5 @@
 // PDF text extraction and page-locator chunking for the semantic index. Pure:
-// the pdf.js loader is injected (main.ts wires the bundled legacy build via a
-// Blob-URL worker), so the assembly/chunking logic unit-tests with fakes.
+// the pdf.js loader is injected (pdfjs.ts wires the one Obsidian ships), so the assembly/chunking logic unit-tests with fakes.
 //
 // Page numbers ride inside the chunk text ("Page N" prefix + heading), so the
 // store and search need no schema change and snippets/evidence keep locators.

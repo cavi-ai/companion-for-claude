@@ -26,6 +26,8 @@ import type { CompanionChromeDependencies } from "./companionChrome";
 import type { QuickOptionAction, QuickOptionChange, QuickOptionsState } from "./quickOptions";
 import type { WorkspaceViews } from "./workspaceViews";
 
+const NO_MODEL_SELECTED = "No model selected";
+
 export interface CompanionShellDeps {
   app: App;
   settings: () => PluginSettings;
@@ -41,6 +43,8 @@ export interface CompanionShellDeps {
   views: () => WorkspaceViews;
   openSetupWizard?: () => void;
   cancelTidy?: (id: string) => void;
+  /** Runs a submitted batch's own action; false when the action belongs elsewhere. */
+  recoverBatch?: (activityId: string, actionId: string) => Promise<boolean>;
   chatLeafFor: (conversationId: string) => WorkspaceLeaf | null;
 }
 
@@ -75,8 +79,8 @@ export class CompanionShell {
     const embeddingModel = this.settings.embeddingEngine === "builtin"
       ? builtinModelById(this.settings.builtinEmbeddingModel).hfRepo.split("/").at(-1) ?? "Built-in model"
       : this.settings.embeddingEngine === "ollama"
-        ? this.settings.embeddingModel
-        : this.settings.openaiCompatEmbeddingModel;
+        ? this.settings.embeddingModel || NO_MODEL_SELECTED
+        : this.settings.openaiCompatEmbeddingModel || NO_MODEL_SELECTED;
     const utilityEndpoint = this.settings.utilityBackend === "ollama"
       ? sanitizeEndpointForDisplay(this.settings.ollamaHost)
       : this.settings.utilityBackend === "custom"
@@ -85,13 +89,15 @@ export class CompanionShell {
     const router = this.deps.router();
     const activeBackend = router.chatBackend;
     const claudeModel = resolveModelId(this.settings.model, this.settings.customModel);
-    const chatModel = activeBackend === "codex-cli" ? (this.settings.codexModel || "Codex default")
+    const chatModel = activeBackend === "claude-cli" ? (this.settings.claudeCodeModel.trim() || NO_MODEL_SELECTED)
+      : activeBackend === "codex-cli" ? (this.settings.codexModel || "Codex default")
       : activeBackend === "opencode-cli" ? (this.settings.opencodeModel || "OpenCode default")
       : activeBackend === "agy-cli" ? (this.settings.agyModel || "Antigravity default")
-      : activeBackend === "local" ? this.settings.ollamaModel
-      : activeBackend === "custom" ? this.settings.openaiCompatModel
+      : activeBackend === "acp-cli" ? (this.settings.acpModel || "ACP agent default")
+      : activeBackend === "local" ? this.settings.ollamaModel || NO_MODEL_SELECTED
+      : activeBackend === "custom" ? this.settings.openaiCompatModel || NO_MODEL_SELECTED
       : activeBackend === "device" ? this.settings.deviceChatModel
-      : claudeModel;
+      : claudeModel || NO_MODEL_SELECTED;
     const needsConnection = needsCredentialSetup(credentialSetupInputs(router));
     return {
       isMobile: Platform.isMobile,
@@ -127,7 +133,7 @@ export class CompanionShell {
         if (typeof value === "string" && Object.hasOwn(chatBackendOptions(Platform.isMobile), value)) {
           this.settings.chatBackend = value as PluginSettings["chatBackend"];
           const r = this.deps.router();
-          const cli = value === "claude-cli" ? r.claudeCli : value === "codex-cli" ? r.codexCli : value === "opencode-cli" ? r.opencodeCli : value === "agy-cli" ? r.agyCli : null;
+          const cli = value === "claude-cli" ? r.claudeCli : value === "codex-cli" ? r.codexCli : value === "opencode-cli" ? r.opencodeCli : value === "agy-cli" ? r.agyCli : value === "acp-cli" ? r.acpCli : null;
           if (cli?.refresh) void cli.refresh();
         } else throw new Error("Choose a valid chat backend.");
         break;
@@ -221,6 +227,7 @@ export class CompanionShell {
 
   async runActivityRecovery(activityId: string, actionId: string): Promise<void> {
     if (actionId === "stop-tidy") { this.deps.cancelTidy?.(activityId); return; }
+    if (await this.deps.recoverBatch?.(activityId, actionId)) return;
     const conversations = this.deps.conversations();
     if (activityId.startsWith("order:")) {
       if (actionId === "retry") return this.deps.standingOrders().retry(activityId);

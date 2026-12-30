@@ -63,6 +63,53 @@ test("the chat picker lists every model the local endpoint serves", async ({ rig
   }
 });
 
+test("a narrow picker wraps long IDs and filters repeated endpoint models", async ({ rig }, info) => {
+  const long = "namespace/a-very-long-model-identifier-with-an-unbroken-0123456789012345678901234567890123456789:latest";
+  const harness = await rig.reset({ endpointModels: [long, long], settingsOverride: { openaiCompatModel: "saved:stable" } });
+  const { page } = harness;
+  const original = page.viewportSize() ?? await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  try {
+    await page.setViewportSize({ width: 375, height: 620 });
+    await openChat(page);
+    const chat = page.locator(".cc-chat-root");
+    await chat.locator(".cc-model").click();
+    const picker = page.locator(".cc-model-picker");
+    const search = picker.getByRole("searchbox");
+    await search.fill("Endpoint");
+    const results = picker.locator(".cc-model-option:visible");
+    await expect(results).toHaveCount(2);
+    await expect(results).toHaveText(["saved:stable", long]);
+    await expect(picker.locator(".cc-model-groups")).toBeVisible();
+    expect(await picker.locator(".cc-model-groups").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    await picker.screenshot({ path: info.outputPath("models-narrow.png"), animations: "disabled" });
+    await search.fill("nonexistent-model");
+    await expect(picker.getByText("No matching models")).toBeVisible();
+    await search.fill(":latest");
+    await search.press("ArrowDown");
+    await expect(results).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(chat.locator(".cc-model-backend")).toHaveText("Endpoint");
+    await expect(chat.locator(".cc-model-text")).toHaveText(modelLabel(long));
+  } finally {
+    await page.setViewportSize(original);
+    await harness.close();
+  }
+});
+
+test("Detect retains a saved endpoint model when discovery reports other IDs repeatedly", async ({ rig }) => {
+  const harness = await rig.reset({ endpointModels: ["other", "other"], settingsOverride: { openaiCompatModel: "saved:stable" } });
+  try {
+    const page = await openSettingsSection(harness, "Local models");
+    const field = page.locator(".setting-item:visible", { hasText: "Endpoint model" }).first();
+    await field.locator("button").filter({ hasText: "Detect" }).click();
+    const dropdown = field.locator("select:not(.is-measuring)");
+    await expect(dropdown).toHaveValue("saved:stable");
+    await expect(dropdown.locator("option")).toHaveText(["saved:stable", "other"]);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("Detect fills the endpoint model dropdown in settings", async ({ rig }) => {
   const harness = await rig.reset({ endpointModels: MODELS });
   const { page } = harness;
@@ -86,8 +133,11 @@ test("Detect fills the endpoint model dropdown in settings", async ({ rig }) => 
     for (const model of MODELS) {
       await expect(dropdown.locator("option", { hasText: model })).toHaveCount(1);
     }
-    // Detect adopts the first served model rather than leaving the id blank.
-    await expect(dropdown).toHaveValue(MODELS[0]!);
+    // Detect selects nothing; the choice is the user's.
+    await expect(dropdown).toHaveValue("");
+    await expect(dropdown.locator("option:checked")).toHaveText("Choose a model…");
+    await dropdown.selectOption(MODELS[1]!);
+    await expect(dropdown).toHaveValue(MODELS[1]!);
   } finally {
     await harness.close();
   }

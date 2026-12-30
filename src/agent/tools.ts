@@ -3,7 +3,8 @@
 // Pure — the actual vault access is injected as `call`.
 
 import type { McpToolDef } from "../mcp/protocol";
-import type { AnthropicToolDef, ToolResultBlock, ToolUseBlock } from "../providers/types";
+import type { ModelCapabilities } from "../models/catalog";
+import type { AnthropicToolDef, ServerToolName, ToolResultBlock, ToolUseBlock } from "../providers/types";
 import { PROPOSE_EDIT_DEF, type ToolAccess } from "./toolAccess";
 
 /** Cap on a single tool result sent back to the model (spec §7, Franco-approved). */
@@ -16,6 +17,17 @@ export function toAnthropicTools(defs: McpToolDef[]): AnthropicToolDef[] {
 
 /** propose_note_edit in the Messages API shape. */
 export const PROPOSE_EDIT_TOOL: AnthropicToolDef = toAnthropicTools([PROPOSE_EDIT_DEF])[0]!;
+
+/**
+ * Hands the web tools among `tools` to the provider, which then runs them in place of the client's. A
+ * tool that is not offered is not handed over, and the client's search stays for a model that reports
+ * no search of its own. Decided once per turn: its requests must all declare the same tools.
+ */
+export function withServerWebTools(tools: AnthropicToolDef[], caps: ModelCapabilities): { tools: AnthropicToolDef[]; serverTools: ServerToolName[] } {
+  const runnable: ServerToolName[] = caps.serverWebSearch === false ? ["web_fetch"] : ["web_search", "web_fetch"];
+  const serverTools = runnable.filter((name) => tools.some((tool) => tool.name === name));
+  return { tools: tools.filter(({ name }) => !(serverTools as string[]).includes(name)), serverTools };
+}
 
 export interface ToolExecutorDeps {
   /** Decides, per call, whether the tool runs, needs confirmation, routes to edit review, or is refused. */

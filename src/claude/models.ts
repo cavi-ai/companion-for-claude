@@ -1,53 +1,25 @@
-import type { ClaudeModel } from "../types";
+import type { ListedModel } from "../models/catalog";
+import type { PluginSettings } from "../types";
 
-// Curated default list. Users can always type a custom model id in settings,
-// which takes precedence over this list. Keep these in sync with the public
-// Anthropic Messages API model identifiers.
-export const CLAUDE_MODELS: ClaudeModel[] = [
-  {
-    id: "claude-opus-5-5",
-    label: "Claude Opus 5.5",
-    hint: "Current Opus — deep reasoning and agentic work",
-  },
-  {
-    id: "claude-opus-4-8",
-    label: "Claude Opus 4.8",
-    hint: "Earlier Opus generation — deep reasoning",
-  },
-  {
-    id: "claude-opus-4-6",
-    label: "Claude Opus 4.6",
-    hint: "Earlier Opus generation — adjustable thinking and effort",
-  },
-  {
-    id: "claude-sonnet-5-5",
-    label: "Claude Sonnet 5.5",
-    hint: "Balanced default — fast and strong",
-  },
-  {
-    id: "claude-haiku-4-5-20251001",
-    label: "Claude Haiku 4.5",
-    hint: "Fastest / cheapest — quick edits and Q&A",
-  },
-  {
-    id: "claude-fable-5-1",
-    label: "Claude Fable 5.1",
-    hint: "Most capable — hardest reasoning and long agentic work, highest cost",
-  },
-];
-
-/** A cheap, always-valid model id for connection tests. */
-export const PING_MODEL = "claude-haiku-4-5-20251001";
-
+/** The chosen model id, a custom id first; empty until the user has chosen one. */
 export function resolveModelId(model: string, customModel: string): string {
-  const custom = customModel.trim();
-  if (custom.length > 0) return custom;
-  const selected = model.trim();
-  // Never send an empty model id (the API 400s). Fall back to a known-good default.
-  return selected.length > 0 ? selected : CLAUDE_MODELS[0]!.id;
+  return customModel.trim() || model.trim();
 }
 
-export function modelLabel(id: string, models: ClaudeModel[] = CLAUDE_MODELS): string {
+/** The settings that select a model: a reported id goes in the model field, any other in the custom id field. */
+export function modelSelection(id: string, reported: boolean): Pick<PluginSettings, "model" | "customModel"> {
+  return reported ? { model: id, customModel: "" } : { model: "", customModel: id };
+}
+
+const CHOSEN_MODEL_PROVIDERS = ["anthropic", "claude-cli", "ollama", "openai-compat"];
+
+/** Chat on these providers waits until a model is chosen; the others have a CLI default or are set up with a model. */
+export function modelMissing(providerId: string, model: string): boolean {
+  return CHOSEN_MODEL_PROVIDERS.includes(providerId) && model.trim() === "";
+}
+
+/** The reported label, else a readable form of the id. */
+export function modelLabel(id: string, models: readonly ListedModel[] = []): string {
   const known = models.find((m) => m.id === id)?.label;
   if (known) return known;
   const words = id.split(/[-_/]+/).filter(Boolean);

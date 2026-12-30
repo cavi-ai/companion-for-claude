@@ -2,6 +2,7 @@
 // privacy note, and the mobile desktop-only note.
 
 import { Platform, type SettingGroupItem } from "obsidian";
+import { sessionHosts } from "../integrations/hosts";
 
 export function behaviorItems(): SettingGroupItem[] {
   return [
@@ -87,6 +88,11 @@ export function indexingItems(): SettingGroupItem[] {
 export function memoryItems(): SettingGroupItem[] {
   return [
     { name: "Enable session memory", desc: "Show the capture command, the “ingest” checkbox, and the memory sidebar.", control: { type: "toggle", key: "memoryEnabled" } },
+    ...sessionHosts().map(({ id, label, sessions }): SettingGroupItem => ({
+      name: `Import ${label} sessions`,
+      desc: `${sessions.source} Only sessions run from this vault's folder are listed, and only while this is on.`,
+      control: { type: "toggle", key: `memorySessionHosts.${id}` },
+    })),
     { name: "Memory folder", desc: "Where session digest notes are written.", control: { type: "text", key: "memoryFolder", placeholder: "Claude/Sessions" } },
     { name: "Ingest on save (default)", desc: "Default state of the “ingest” checkbox next to Save in the chat view.", control: { type: "toggle", key: "memoryIngestOnSave" } },
     { name: "Auto-consolidate memory", desc: "After each capture, merge recent digests into the “What Claude Knows” note (uses the utility model — local when enabled).", control: { type: "toggle", key: "memoryAutoConsolidate" } },
@@ -108,7 +114,7 @@ export function privacyItems(): SettingGroupItem[] {
       desc:
         "Your messages and vault context go only to Anthropic (and your local Ollama or OpenAI-compatible endpoint, if enabled). "
         + "The built-in semantic-search engine downloads its model once from huggingface.co and cdn.jsdelivr.net when you click Download; afterwards it runs fully offline. "
-        + "On desktop, optional features touch files outside the vault: session capture reads Claude Code transcripts from your Claude projects folder, and “open artifact in browser” writes a temporary HTML file. "
+        + "On desktop, optional features touch files outside the vault: session capture reads the sessions of the agents you select under Session memory (Claude Code and Codex from their own folders, OpenCode through its CLI), and “open artifact in browser” writes a temporary HTML file. "
         + "Semantic search reads every note in your vault to build a local index. Copy buttons use the system clipboard. All filesystem access is disabled on mobile.",
     },
   ];

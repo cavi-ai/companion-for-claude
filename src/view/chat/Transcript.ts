@@ -18,8 +18,7 @@ import { exportCitationLinks, type CitationTarget } from "../../chat/provenance"
 import { extractTasks, isPlanReply } from "../../build/spec";
 import { errorHint, type ErrorHintProvider } from "../../providers/errorHints";
 import { chipLabel, previewText } from "../toolChipLabel";
-import { addUsage } from "../../usage/tokens";
-import { mergeUsage } from "../../claude/sse";
+import { addUsage, foldUsage } from "../../usage/tokens";
 import type { CompanionWorkspaceCard } from "../companionWorkspace";
 import { quickNotice } from "../../notice";
 import { removeInterruptedTurnRow, renderInterruptedTurnRow, renderRecoverableEditRow } from "./recoveryRows";
@@ -28,6 +27,7 @@ import { ThinkingStatus } from "./thinkingStatus";
 import { StickToBottom } from "./stickToBottom";
 import { insertReplyIntoNote } from "./replyInsertion";
 import type { ChatSession, TurnState } from "./chatSession";
+import { refusalNotice } from "../../providers/refusal";
 
 export interface TranscriptDeps {
   /** Prepare text after any replacement confirmation, optionally sending it. */
@@ -180,7 +180,7 @@ export class Transcript {
       createThinkingPanel: (bubble) => this.createThinkingPanel(bubble),
       annotateTruncated: (bubble) => this.annotateTruncated(bubble),
       mergeTurnUsage: (usage) => {
-        this.turn.turnUsage = mergeUsage(this.turn.turnUsage ?? undefined, usage);
+        this.turn.turnUsage = foldUsage(this.turn.turnUsage, usage);
       },
       syncBuffer: (buffer) => {
         this.turn.lastBuffer = buffer;
@@ -219,6 +219,7 @@ export class Transcript {
       switch (event.kind) {
         case "text": renderer.onText(event.delta); break;
         case "thinking": renderer.onThinking(event.delta); break;
+        case "progress": chips.note(event.text); break;
         case "toolStart": status?.setText("Using a tool…"); chips.start(event.block); break;
         case "toolResult": status?.setText("Working…"); chips.finish(event.block, event.result); renderer.markToolBoundary(); break;
         case "notice": this.annotateAgentNotice(bubble, event.text); break;
@@ -265,7 +266,8 @@ export class Transcript {
       }
     }
     if (this.messages !== messages) return; // A late render must not change another conversation.
-    const keepPrevious = !!previous && (!!result.error || !!result.aborted || !result.text.trim());
+    // A declined replacement never takes the place of an answer.
+    const keepPrevious = !!previous && (!!result.error || !!result.aborted || (result.refusal ? !previous.messages.at(-1)?.refusal : !result.text.trim()));
     if (previous) {
       if (keepPrevious) {
         this.chat.messages = [...previous.messages];
@@ -278,8 +280,9 @@ export class Transcript {
       }
     }
     const full = !keepPrevious && !incompleteArtifact && result.text.trim().length > 0 ? result.text : null;
+    const refusal = keepPrevious ? undefined : result.refusal;
+    if (full || refusal) this.messages.push({ role: "assistant", content: full ?? "", ...(result.trace.length > 0 ? { toolTrace: result.trace } : {}), ...(refusal ? { refusal } : {}) });
     if (full) {
-      this.messages.push({ role: "assistant", content: full, ...(result.trace.length > 0 ? { toolTrace: result.trace } : {}) });
       this.addAssistantActions(bubble, full, contextSources, this.plugin.conversations().list().find(c => c.id === conversationId)?.messages.at(-1));
     }
     if (result.error && !full) {
@@ -293,13 +296,8 @@ export class Transcript {
       this.deps.setSending(false);
       this.turn.abort = null;
     }
-    // Fold this turn's usage into the session exactly once. The API emits usage
-    // on both message_start and message_delta; counting each event would double
-    // the request count and inflate output tokens.
-    if (this.turn.turnUsage) {
-      this.turn.session = addUsage(this.turn.session, this.turn.turnUsage);
-      this.turn.turnUsage = null;
-    }
+    this.turn.session = this.turn.turnUsage.reduce(addUsage, this.turn.session);
+    this.turn.turnUsage = [];
     this.deps.updateUsageBar();
     this.scrollToBottom();
   }
@@ -316,6 +314,11 @@ export class Transcript {
       return container;
     };
     return {
+      /** A progress note, above the chips of the tool calls it introduces. */
+      note: (text: string): void => {
+        ensure().createDiv({ cls: "cc-progress-note", text });
+        this.scrollToBottom();
+      },
       start: (block: ToolUseBlock): void => {
         const chip = ensure().createEl("details", { cls: "cc-tool-chip is-running" });
         chip.createEl("summary", { cls: "cc-tool-chip-summary", text: chipLabel(block.name, block.input) });
@@ -415,6 +418,7 @@ export class Transcript {
       if (role === "assistant" && stored?.toolTrace?.length) this.renderTraceChips(bubble, body, stored.toolTrace);
       const rendering = this.deps.renderMarkdownInto(body, text);
       if (stored) void rendering.catch(() => body.setText(text));
+      if (stored?.refusal) this.annotateAgentNotice(bubble, refusalNotice(stored.refusal, text.trim().length > 0));
     }
     if (role === "user") {
       this.addUserActions(bubble, opts?.prompt ?? text, opts?.command ? text : undefined);

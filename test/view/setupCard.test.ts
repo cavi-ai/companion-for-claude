@@ -13,7 +13,7 @@ function card(test: () => Promise<{ ok: boolean; detail: string }>): { card: Set
     secrets: () => ({ available: () => true, get: (id: string) => values.get(id) ?? null, set: (id: string, value: string) => { values.set(id, value); return true; } }),
     saveSettings: vi.fn(async () => undefined),
 
-    router: () => ({ anthropic: { test } }),
+    router: () => ({ anthropic: { test }, chatProvider: () => ({ provider: { id: "anthropic" }, model: (plugin.settings as typeof DEFAULT_SETTINGS).model }) }),
   };
   const connection = new ConnectionController({ settings: () => plugin.settings as typeof DEFAULT_SETTINGS, test,
     save: () => (plugin.saveSettings as () => Promise<void>)(),
@@ -27,6 +27,7 @@ function card(test: () => Promise<{ ok: boolean; detail: string }>): { card: Set
     hasMessages: () => false,
     renderEmptyState: vi.fn(),
     refreshModelLabel: vi.fn(),
+    chooseModel: vi.fn(),
     openSettings: vi.fn(),
   };
   return { card: new SetupCard(deps), plugin, deps };
@@ -41,6 +42,16 @@ function render(setup: SetupCard): FakeElement {
 const input = (parent: FakeElement): FakeElement => parent.querySelector(".cc-setup-input")!;
 
 describe("SetupCard", () => {
+  it.each([["", 1], ["claude-chosen-1", 0]] as const)("opens the model picker after connecting only while no model is chosen (%j)", async (model, opened) => {
+    const { card: setup, plugin, deps } = card(async () => ({ ok: true, detail: "Connected" }));
+    (plugin.settings as typeof DEFAULT_SETTINGS).model = model;
+    const parent = render(setup);
+    input(parent).value = "sk-ant-api-test";
+    parent.querySelector(".cc-setup-save")!.dispatchEvent({ type: "click" });
+    await vi.waitFor(() => expect(deps.refreshModelLabel).toHaveBeenCalled());
+    expect(deps.chooseModel).toHaveBeenCalledTimes(opened);
+  });
+
   it("adds a detected CLI connection without replacing the focused API field during typing", async () => {
     const { card: setup, deps } = card(async () => ({ ok: true, detail: "Connected" }));
     const parent = new FakeElement();

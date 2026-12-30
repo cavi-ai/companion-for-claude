@@ -20,11 +20,11 @@ describe("buildProjectSnapshot", () => {
     expect(Object.isFrozen(snapshot)).toBe(true);
   });
 
-  it("does not trust stale reviewed evidence but permits legacy missing fingerprints", () => {
+  it("does not trust stale reviewed evidence but permits missing fingerprints", () => {
     const stale = records.map((record) => record.type === "evidence" ? { ...record, sourceFingerprint: "sha256:old" } : record) as ResearchRecord[];
     expect(buildProjectSnapshot("Projects/P.md", stale, []).claims[0]?.trustedSupportCount).toBe(0);
-    const legacy = records.map((record) => record.type === "evidence" ? { ...record, sourceFingerprint: undefined } : record) as ResearchRecord[];
-    expect(buildProjectSnapshot("Projects/P.md", legacy, []).claims[0]?.trustedSupportCount).toBe(1);
+    const unfingerprinted = records.map((record) => record.type === "evidence" ? { ...record, sourceFingerprint: undefined } : record) as ResearchRecord[];
+    expect(buildProjectSnapshot("Projects/P.md", unfingerprinted, []).claims[0]?.trustedSupportCount).toBe(1);
     const unavailableCapture = records.map((record) => record.type === "research-source" ? { ...record, contentFingerprint: undefined } : record) as ResearchRecord[];
     expect(buildProjectSnapshot("Projects/P.md", unavailableCapture, []).claims[0]?.trustedSupportCount).toBe(0);
   });

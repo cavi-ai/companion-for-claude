@@ -11,7 +11,7 @@ import { replaceSection } from "../edit";
 import { readFrontmatter, stripFrontmatter } from "../../markdown/frontmatter";
 import { DELEGABLE_RESEARCH_KEYS, RESEARCH_ROUTE_HINT, planResearchRouting, runResearchRouting, type ResearchRoutePlan } from "../researchRouting";
 import { parseResearchRecord } from "../../research/parse";
-import type { ResearchRecord } from "../../research/types";
+import { RESEARCH_TYPE_NAMES, type ResearchRecord } from "../../research/types";
 import type { ResearchRepository } from "../../research/repository";
 import { TIDY_HASH_KEY, TIDY_STEPS_KEY } from "../../enrich/tidyMarker";
 import { applyPatch, type PatchTarget } from "../patch";
@@ -62,7 +62,6 @@ const RESERVED_FRONTMATTER_KEYS: ReadonlySet<string> = new Set([
   TIDY_HASH_KEY,
   // memory digests (memory/note.ts)
   "session_id",
-  "claude-session",
 ]);
 
 const RESEARCH_RESERVED_KEYS: ReadonlySet<string> = new Set([
@@ -71,6 +70,7 @@ const RESEARCH_RESERVED_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 function managedKeyError(key: string): Error {
+  if (key === "project") return new Error("project is managed by Companion. Use research_* tools to inspect the project and run research_audit. Never move, overwrite or recreate the record to change ownership.");
   return new Error(RESEARCH_RESERVED_KEYS.has(key)
     ? `Frontmatter key "${key}" is managed by Companion. ${RESEARCH_ROUTE_HINT}`
     : `Frontmatter key "${key}" is managed by Companion and cannot be set through this tool.`);
@@ -116,7 +116,7 @@ export class NoteTools {
     return [
       read({
         name: "note_read",
-        description: "Read Markdown at a vault-relative note path, with optional character slicing.",
+        description: "Read a Markdown note or character range.",
         inputSchema: {
           type: "object",
           properties: {
@@ -142,18 +142,18 @@ export class NoteTools {
         get def(): McpToolDef {
           return {
             name: "note_create",
-            description: "Create a new Markdown note. Adds YAML frontmatter (title, tags, source) for correct indexing.",
+            description: "Create a Markdown note with indexed frontmatter and a title heading.",
             inputSchema: {
               type: "object",
               properties: {
                 title: { type: "string", description: "Note title (also used for the filename)." },
-                content: { type: "string", description: "Markdown body." },
+                content: { type: "string", description: "Markdown body without the title heading. For research questions include scope, comparison criteria and evidence to seek." },
                 folder: { type: "string", description: "Target folder (defaults to the configured folder)." },
                 tags: { type: "array", items: { type: "string" }, description: "Tags to apply." },
                 ...((opts.ontology?.()?.resolved().size ?? 0) > 0
                   ? {
                       type: { type: "string", description: "Ontology type for this note (e.g. person, project, concept; unknown types are reported back with the available list)." },
-                      properties: { type: "object", description: "Type-specific frontmatter properties and relation fields (relations are lists of \"[[wikilink]]\" strings)." },
+                      properties: { type: "object", description: 'For type research-question supply project as one "[[folder/Project.md]]" string, question, status (open or resolved) and optionally about (one project record link). Omit folder. Use research_* tools for other research records. Ordinary relations are wikilink lists.' },
                     }
                   : {}),
               },
@@ -182,7 +182,7 @@ export class NoteTools {
       write(
         {
           name: "note_update",
-          description: "Replace a note's content in place — the whole body, or one named '## section' if 'section' is given. Overwrites; not append. Companion-managed frontmatter keys cannot be changed this way.",
+          description: "Replace one named section or the entire note including YAML. Preserve managed keys. Use research_* tools for reviews and locators.",
           inputSchema: {
             type: "object",
             properties: {
@@ -198,7 +198,7 @@ export class NoteTools {
       write(
         {
           name: "note_patch",
-          description: "Insert or replace Markdown at one place in a note: a heading's section, a block referenced by ^id, a frontmatter key, or the whole document. 'replace' swaps the target; 'append'/'prepend' insert after/before it. Prefer this over note_update for targeted changes.",
+          description: "Replace, append or prepend one section, ^block, writable frontmatter key or document body. The document target preserves YAML. Never use a patch to bypass a protected field.",
           inputSchema: {
             type: "object",
             properties: {
@@ -225,7 +225,7 @@ export class NoteTools {
       write(
         {
           name: "update_frontmatter",
-          description: "Merge YAML frontmatter into a note. 'tags' are unioned and normalized; other keys are set. Preserves the note body. Companion-managed keys (type, type_name, ontology, source_kind, canonical_id, content_fingerprint, discovery_provenance, zotero_key, arxiv_id, doi, locator_value, source_enriched, tidied, tidy_hash, session_id) are reserved and rejected.",
+          description: `Merge tags and scalar fields. Protected keys include ${[...RESERVED_FRONTMATTER_KEYS].filter((key) => !DELEGABLE_RESEARCH_KEYS.has(key)).join(", ")}. Use research_* tools for reviews and locators.`,
           inputSchema: {
             type: "object",
             properties: {
@@ -296,9 +296,15 @@ export class NoteTools {
     typeName?: string,
     properties?: Record<string, unknown>,
   ): Promise<string> {
+    const { tags, note: mappedNote } = this.resolveAgentTags(rawTags);
+    if (typeName === "research-question") {
+      if (!this.opts.ontology?.()?.resolve(typeName)) throw new Error("Seed the research-question ontology before creating questions.");
+      const question = await this.researchRepository().createQuestion(title, properties ?? {}, content, normalizeTags(["claude", ...tags]), folder);
+      return `Created note: ${question.path}${mappedNote}`;
+    }
+    if (RESEARCH_TYPE_NAMES.some((name) => name === typeName)) throw new Error("Use the research_* tools to create this record.");
     const dir = assertVaultPath((folder ?? this.opts.defaultFolder).trim());
     await ensureFolder(this.app, dir);
-    const { tags, note: mappedNote } = this.resolveAgentTags(rawTags);
     const base: FrontmatterData = {
       title,
       created: new Date().toISOString().slice(0, 10),
@@ -316,7 +322,7 @@ export class NoteTools {
       for (const [k, v] of Object.entries(properties ?? {})) if (!PROTECTED_KEYS.has(k)) safeProps[k] = v;
       const merged: Record<string, unknown> = { ...base, type: typeName, ...safeProps };
       const r = conform(merged, resolved, (target) => lookupRelationTargetType(this.app, registry, target));
-      // Unknown type: fall back to the untyped legacy frontmatter — advisory, never blocking.
+      // Unknown type: write the untyped frontmatter — advisory, never blocking.
       data = resolved ? toFrontmatterData(r.fixed) : base;
       if (r.issues.length > 0) {
         const messages = r.issues.map((i) =>

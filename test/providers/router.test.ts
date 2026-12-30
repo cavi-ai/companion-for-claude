@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { describe, it, expect, vi } from "vitest";
-import { ProviderRouter, migrateUtilityBackend } from "../../src/providers/router";
+import { ProviderRouter } from "../../src/providers/router";
 import { UtilityUnavailableError } from "../../src/providers/endpointPolicy";
 import { resolveModelId } from "../../src/claude/models";
 import { DEFAULT_SETTINGS, type PluginSettings } from "../../src/types";
@@ -40,6 +40,16 @@ describe("ProviderRouter.resolve", () => {
   it("routes utility to claude by default", () => {
     const r = new ProviderRouter(settings({}));
     expect(r.resolve("utility").provider.id).toBe("anthropic");
+  });
+
+  it("answers utility work on Claude with the utility model, and with the chat model when it is empty", () => {
+    const router = (utilityModel: string) => new ProviderRouter(settings({ model: "chat-model", utilityModel }));
+    expect(router("small-model").resolve("utility").model).toBe("small-model");
+    expect(router("small-model").resolve("chat").model).toBe("chat-model");
+    expect(router("small-model").researchSelection()?.model).toBe("chat-model");
+    expect(router("").resolve("utility").model).toBe("chat-model");
+    const fallback = new ProviderRouter(settings({ model: "chat-model", utilityModel: "small-model", utilityBackend: "ollama" }));
+    expect(fallback.resolveUtilityForRuntime({ isMobile: true, fallbackApproval: "allow" })).toMatchObject({ model: "small-model" });
   });
 
   it("routes utility to ollama with the chat model when no utility model is set", () => {
@@ -319,6 +329,25 @@ describe("ProviderRouter.complete utility privacy boundary", () => {
 });
 
 describe("ProviderRouter.localFallback", () => {
+  it.each(["missing", "embedding"])("skips a %s Ollama chat model", async (model) => {
+    const router = new ProviderRouter(settings({ ollamaModel: model, openaiCompatHost: "http://localhost:1234", openaiCompatModel: "local" }));
+    vi.spyOn(router.ollama, "listModels").mockResolvedValue(["embedding:latest"]);
+    vi.spyOn(router.ollama, "capabilities").mockResolvedValue(["embedding"]);
+    vi.spyOn(router.openaiCompat, "listModels").mockResolvedValue(["local"]);
+    expect((await router.localFallback())?.provider).toBe(router.openaiCompat);
+  });
+
+  it("requires the configured endpoint ID and accepts Ollama's latest alias", async () => {
+    const router = new ProviderRouter(settings({ ollamaModel: "chat", openaiCompatHost: "http://localhost:1234", openaiCompatModel: "missing" }));
+    vi.spyOn(router.ollama, "listModels").mockResolvedValue([]);
+    vi.spyOn(router.openaiCompat, "listModels").mockResolvedValue(["another"]);
+    await expect(router.localFallback()).resolves.toBeNull();
+    const local = new ProviderRouter(settings({ ollamaModel: "chat" }));
+    vi.spyOn(local.ollama, "listModels").mockResolvedValue(["chat:latest"]);
+    vi.spyOn(local.ollama, "capabilities").mockResolvedValue(["completion"]);
+    expect((await local.localFallback())?.provider).toBe(local.ollama);
+  });
+
   it("prefers Ollama when reachable", async () => {
     const r = new ProviderRouter(settings({ ollamaModel: "qwen2.5" }));
     vi.spyOn(r.ollama, "listModels").mockResolvedValue(["qwen2.5"]);
@@ -351,23 +380,10 @@ describe("ProviderRouter.localFallback", () => {
   });
 });
 
-describe("migrateUtilityBackend", () => {
-  it("maps a persisted localUtilityEnabled=true to ollama", () => {
-    expect(migrateUtilityBackend({ localUtilityEnabled: true })).toBe("ollama");
-  });
-  it("undefined for users who never opted in — the claude default applies", () => {
-    expect(migrateUtilityBackend({ localUtilityEnabled: false })).toBeUndefined();
-    expect(migrateUtilityBackend({})).toBeUndefined();
-    expect(migrateUtilityBackend(null)).toBeUndefined();
-  });
-  it("undefined once utilityBackend is stored — respect the new key", () => {
-    expect(migrateUtilityBackend({ utilityBackend: "custom", localUtilityEnabled: true })).toBeUndefined();
-  });
-});
-
 import { CliProvider } from "../../src/providers/cliProvider";
 import { claudeBackend } from "../../src/cli/backends/claude";
 import { codexBackend } from "../../src/cli/backends/codex";
+import { CHOSEN_MODEL } from "../fakes/modelCatalogs";
 
 const cliRuntime = (loggedIn: boolean, method = "claude.ai") => ({
   find: async () => ({ executable: "/usr/local/bin/claude", version: "2.1.257" }),
@@ -379,13 +395,13 @@ const cliRuntime = (loggedIn: boolean, method = "claude.ai") => ({
 
 describe("ProviderRouter — claude-cli backend", () => {
   it("routes chat to the CLI provider on desktop and flips capabilities.cli once signed in", async () => {
-    const r = new ProviderRouter(settings({ chatBackend: "claude-cli", apiKey: "" }), undefined, { cliRuntime: cliRuntime(true) });
+    const r = new ProviderRouter(settings({ chatBackend: "claude-cli", apiKey: "", claudeCodeModel: CHOSEN_MODEL }), undefined, { cliRuntime: cliRuntime(true) });
     expect(r.chatProvider().provider.id).toBe("claude-cli");
     expect(r.chatCapabilities().cli).toBe(false);
     await r.claudeCli.refresh();
     expect(r.chatProvider().provider.id).toBe("claude-cli");
     expect(r.chatCapabilities().cli).toBe(true);
-    expect(r.chatProvider().model).toBe(DEFAULT_SETTINGS.model);
+    expect(r.chatProvider().model).toBe(CHOSEN_MODEL);
     expect(r.get("claude-cli")).toBeInstanceOf(CliProvider);
   });
   it("complete(chat) returns the CLI text once signed in", async () => {
@@ -422,10 +438,15 @@ describe("ProviderRouter — claude-cli backend", () => {
     const local = new ProviderRouter(settings({ chatBackend: "local" }));
     expect(local.chatCapabilities()).toEqual({ agentActions: false, claudeControls: false, metered: false, local: true, cli: false });
   });
-  it("never routes utility work to the CLI", async () => {
-    const r = new ProviderRouter(settings({ chatBackend: "claude-cli", utilityBackend: "claude" }), undefined, { cliRuntime: cliRuntime(true) });
+  it("keeps a CLI-only model out of API utility, research, and mobile chat", async () => {
+    const s = settings({ chatBackend: "claude-cli", claudeCodeModel: "opus[1m]", model: CHOSEN_MODEL, utilityBackend: "claude", researchModel: "claude" });
+    const r = new ProviderRouter(s, undefined, { cliRuntime: cliRuntime(true) });
     await r.claudeCli.refresh();
-    expect(r.resolve("utility").provider.id).toBe("anthropic");
+    expect(r.chatProvider().model).toBe("opus[1m]");
+    expect(r.resolve("utility")).toEqual({ provider: r.anthropic, model: CHOSEN_MODEL });
+    expect(r.researchSelection()).toEqual({ provider: r.anthropic, model: CHOSEN_MODEL });
+    const mobile = new ProviderRouter(s, undefined, { isMobile: true });
+    expect(mobile.chatProvider()).toEqual({ provider: mobile.anthropic, model: CHOSEN_MODEL });
   });
 });
 
@@ -482,12 +503,13 @@ describe("ProviderRouter research model", () => {
   });
 
   it("labels status for Claude Code and the API", async () => {
-    const r = new ProviderRouter(settings({ chatBackend: "claude-cli", apiKey: "", researchModel: "chat" }), undefined, { cliRuntime: cliRuntime(true) });
+    const r = new ProviderRouter(settings({ chatBackend: "claude-cli", apiKey: "", claudeCodeModel: CHOSEN_MODEL, researchModel: "chat" }), undefined, { cliRuntime: cliRuntime(true) });
     expect(r.researchStatus()).toMatchObject({ providerLabel: "Claude Code", available: false });
     await r.claudeCli.refresh();
-    expect(r.researchStatus()).toEqual({ model: "chat", providerLabel: "Claude Code", modelId: DEFAULT_SETTINGS.model, available: true });
+    expect(r.researchStatus()).toEqual({ model: "chat", providerLabel: "Claude Code", modelId: CHOSEN_MODEL, available: true });
     const api = new ProviderRouter(settings({ researchModel: "claude", model: "claude-sonnet-4-6" }));
     expect(api.researchStatus()).toEqual({ model: "claude", providerLabel: "Claude API", modelId: resolveModelId("claude-sonnet-4-6", ""), available: true });
+    expect(new ProviderRouter(settings({ researchModel: "claude", model: "" })).researchStatus()).toMatchObject({ modelId: "", needsModel: true });
     expect(new ProviderRouter(settings({ researchModel: "off" })).researchStatus().model).toBe("off");
   });
 });

@@ -67,7 +67,6 @@ vi.mock("../../src/view/SessionPicker", () => ({
 }));
 vi.mock("../../src/tags/vaultTags", () => ({ vaultVocabulary: vi.fn(() => ({ vocab: true })) }));
 vi.mock("../../src/tags/resolve", () => ({ resolveTags: vi.fn(() => [{ tag: "a" }, { tag: "b" }]) }));
-vi.mock("../../src/memory/nodeReader", () => ({ nodeSessionReader: { reader: true }, defaultProjectsRoot: "/projects" }));
 
 import { Platform, clearNotices, getNoticeMessages, normalizePath } from "obsidian";
 import {
@@ -470,12 +469,15 @@ describe("buildMemory", () => {
     expect(captured.modals[0]!.args[2]).toBe(onPick);
   });
 
-  it("nodeSessionReader resolves the reader and projects root from the node module", async () => {
-    rig();
-    await expect(call<Promise<unknown>>(captured.memory, "nodeSessionReader")).resolves.toEqual({
-      reader: { reader: true },
-      defaultProjectsRoot: "/projects",
-    });
+  it("offers the memory controller only the session hosts selected in settings", () => {
+    const { host } = rig();
+    const labels = () => call<Array<{ label: string }>>(captured.memory, "sessionHosts").map(({ label }) => label);
+    host.settings.memorySessionHosts = { "claude-code": true, codex: false };
+    expect(labels()).toEqual(["Claude Code"]);
+    host.settings.memorySessionHosts = { "claude-code": false, codex: true, opencode: true };
+    expect(labels()).toEqual(["Codex", "OpenCode"]);
+    host.settings.memorySessionHosts = {};
+    expect(labels()).toEqual([]);
   });
 });
 

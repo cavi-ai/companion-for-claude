@@ -1,5 +1,6 @@
 import type { FieldValue, SourceTypeSchema } from "./types";
 import { clampSummary } from "../text";
+import { authorNames, authorText, UNKNOWN_AUTHOR } from "./author";
 
 export interface ValidationResult {
   ok: boolean;
@@ -44,7 +45,12 @@ export function validateAgainstSchema(obj: unknown, schema: SourceTypeSchema): V
   const src = (obj ?? {}) as Record<string, unknown>;
   for (const field of schema.fields) {
     if (field.source !== "model") continue;
-    const coerced = coerce(field.type, src[field.key]);
+    const raw = src[field.key];
+    const coerced = field.key === "author" && field.type === "string"
+      ? authorText(raw) ?? authorText(src.authors) ?? UNKNOWN_AUTHOR
+      : field.key === "channel" && field.type === "string" && schema.type === "video"
+        ? authorText(raw) ?? authorText(src.author) ?? UNKNOWN_AUTHOR
+        : coerce(field.type, field.key === "authors" ? authorNames(raw) : raw);
     if (coerced === undefined) {
       if (field.required) errors.push(`missing required field "${field.key}"`);
       continue;

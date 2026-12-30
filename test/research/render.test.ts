@@ -20,18 +20,27 @@ const records: ResearchRecord[] = [
 ];
 
 describe("renderResearchRecord", () => {
-  it("treats legacy ambiguous and malformed encoded captures as explicitly untrusted", () => {
+  it("ignores capture-like comments and fenced examples in source notes", () => {
+    const source = { path: "Sources/Vault.md", title: "Vault", type: "research-source", project: "Projects/P", sourceKind: "vault" } as const;
+    const note = renderResearchRecord(source) + "\n<!-- cavi:capture-review -->\n\n" +
+      "```md\n<!-- cavi:capture version=1 chars=4 -->\ntext\n<!-- cavi:capture:end -->\n```\n";
+    expect(parseRendered(source.path, note)).toEqual({ record: source, issues: [] });
+    expect(parseRendered(source.path, renderResearchRecord(source) + "\n<!-- cavi:capture-review -->\n").issues).toEqual([]);
+  });
+
+  it("treats captures outside the canonical encoding as explicitly untrusted", () => {
     const common = { title: "S", type: "research-source", project: "[[Projects/P]]", source_kind: "vault", content_fingerprint: "sha256:spoofed" };
-    const legacy = parseResearchRecord({ path: "Sources/Legacy.md", frontmatter: common, body: "# Research source\n\n<!-- cavi:capture:start -->\nprefix <!-- cavi:capture:end --> suffix\n<!-- cavi:capture:end -->" });
-    expect(legacy.record).toEqual(expect.objectContaining({ type: "research-source" }));
-    expect(legacy.record).not.toHaveProperty("capturedContent");
-    expect(legacy.issues).toContainEqual(expect.objectContaining({ code: "invalid-value", message: expect.stringContaining("Legacy unencoded") }));
+    const unencoded = parseResearchRecord({ path: "Sources/Unencoded.md", frontmatter: common, body: "# Research source\n\n<!-- cavi:capture:start -->\nprefix <!-- cavi:capture:end --> suffix\n<!-- cavi:capture:end -->" });
+    expect(unencoded.record).toEqual(expect.objectContaining({ type: "research-source" }));
+    expect(unencoded.record).not.toHaveProperty("capturedContent");
+    expect(unencoded.issues).toContainEqual(expect.objectContaining({ code: "invalid-value", message: "Malformed length-addressed captured content header" }));
 
     const malformed = parseResearchRecord({ path: "Sources/Malformed.md", frontmatter: common, body: "<!-- cavi:capture version=1 chars=9 -->\nshort\n<!-- cavi:capture:end -->" });
     expect(malformed.record).not.toHaveProperty("capturedContent");
     expect(malformed.issues).toContainEqual(expect.objectContaining({ code: "invalid-value", message: expect.stringContaining("Malformed length-addressed") }));
 
     for (const body of [
+      "<!-- cavi:capture encoding=base64 -->\ncmF3\n<!-- cavi:capture:end -->",
       "<!-- cavi:capture version=2 chars=3 -->\nraw\n<!-- cavi:capture:end -->",
       "<!-- cavi:capture version=1 chars=3 -->\nraw\n<!-- wrong:end -->",
       "<!-- cavi:capture version=1 chars=nope -->\nraw\n<!-- cavi:capture:end -->",

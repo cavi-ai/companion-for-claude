@@ -18,6 +18,7 @@ const MCPEVAL = join(PLUGIN_ROOT, "node_modules", ".bin", "mcpeval");
 const MANIFEST = join(PLUGIN_ROOT, "mcp-eval.manifest.json");
 const ARGUMENTS = join(PLUGIN_ROOT, "e2e", "mcp-eval.arguments.json");
 const TOKEN = "mcpeval-test-bearer-token-0123456789abcdef";
+const LOCAL_BEARER_READINESS = 98;
 
 interface ProbeReport {
   passed: boolean;
@@ -176,7 +177,7 @@ describe("mcpeval read-only bridge verification", () => {
     expect(isAtLeast(parsed, [0, 6, 0]), `Expected mcpeval >= 0.6.0, got ${res.stdout.trim()}`).toBe(true);
   });
 
-  it("passes the read-only probe manifest at 100/100 and read-lite reduces catalog tokens", async () => {
+  it("passes every read-only probe and read-lite reduces catalog tokens", async () => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       MCPEVAL_HOME: mcpevalHome,
@@ -195,7 +196,7 @@ describe("mcpeval read-only bridge verification", () => {
         "--url",
         fullUrl,
         "--min-readiness",
-        "100",
+        String(LOCAL_BEARER_READINESS),
         "--exclude-latency",
         "--format",
         "json",
@@ -208,11 +209,9 @@ describe("mcpeval read-only bridge verification", () => {
     expect(fullReport.passed).toBe(true);
     expect(fullReport.gate.passed).toBe(19);
     expect(fullReport.gate.total).toBe(19);
-    expect(fullReport.readiness.score).toBe(100);
     expect(fullReport.readiness.surface.tools).toBe(12);
     expect(fullReport.readiness.surface.exercised).toBe(12);
-    const lostChecks = fullReport.readiness.areas.flatMap((area) => area.checks);
-    expect(lostChecks).toEqual([]);
+    expectLocalBearerReadiness(fullReport);
     expect(fullReport.cases.length).toBe(19);
     for (const c of fullReport.cases) {
       expect(c.passed, `case ${c.id} (${c.probe}) failed: ${c.reason ?? ""}`).toBe(true);
@@ -237,7 +236,7 @@ describe("mcpeval read-only bridge verification", () => {
         "--url",
         liteUrl,
         "--min-readiness",
-        "100",
+        String(LOCAL_BEARER_READINESS),
         "--exclude-latency",
         "--format",
         "json",
@@ -247,7 +246,16 @@ describe("mcpeval read-only bridge verification", () => {
     expect(liteRun.code, `stderr: ${liteRun.stderr}\nstdout: ${liteRun.stdout}`).toBe(0);
 
     const liteReport = JSON.parse(liteRun.stdout) as ProbeReport;
-    expect(liteReport.readiness.score).toBe(100);
+    expectLocalBearerReadiness(liteReport);
     expect(catalogTokens(liteReport)).toBeLessThan(catalogTokens(fullReport));
   }, 60_000);
 });
+
+function expectLocalBearerReadiness(report: ProbeReport): void {
+  // The loopback bridge uses a manually provisioned token and has no OAuth issuer.
+  // Fail for every lost check other than the standard's OAuth discovery check.
+  expect(report.readiness.standard).toBe("mcpeval-standard/3");
+  expect(report.readiness.score).toBe(LOCAL_BEARER_READINESS);
+  const lost = report.readiness.areas.flatMap((area) => area.checks.map(({ id, tool, reason }) => ({ id, tool, reason })));
+  expect(lost).toEqual([{ id: "protocol.auth-challenge", tool: null, reason: "protocol-auth-no-metadata" }]);
+}

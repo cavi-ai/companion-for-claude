@@ -80,10 +80,10 @@ tfoot td { color: var(--muted); font-size: 12px; }
 .lv-chart text { fill: var(--muted); font-size: 10px; }
 `;
 
-const SCRIPT = `
+const SCRIPT = String.raw`
 var data = JSON.parse(document.getElementById("lv-data").textContent);
 var cols = data.columns, rows = data.rows;
-function num(v) { if (v === "") return null; var n = Number(String(v).replace(/[,\\s]/g, "")); return isFinite(n) ? n : null; }
+function num(v) { if (v === "") return null; var n = Number(String(v).replace(/[,\s]/g, "")); return isFinite(n) ? n : null; }
 var numeric = cols.map(function (_, c) {
   var filled = rows.filter(function (r) { return r[c] !== ""; });
   return filled.length > 0 && filled.filter(function (r) { return num(r[c]) !== null; }).length / filled.length >= 0.8;

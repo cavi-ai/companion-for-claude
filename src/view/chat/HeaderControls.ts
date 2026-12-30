@@ -4,15 +4,19 @@ import { renderCompanionChrome } from "../companionChrome";
 import type { ChatMessage } from "../../types";
 import type { Conversation } from "../../conversations/store";
 import { SessionDropdown } from "./SessionDropdown";
-import { modelLabel } from "../../claude/models";
-import { DEVICE_MODELS, DEVICE_MAX_INPUT_TOKENS, DEVICE_MAX_OUTPUT_TOKENS } from "../../device/models";
-import { MODEL_BACKEND_LABELS, ModelCatalogSource } from "./modelCatalog";
+import { modelLabel, modelSelection, resolveModelId } from "../../claude/models";
+import { DEVICE_MAX_INPUT_TOKENS, DEVICE_MAX_OUTPUT_TOKENS } from "../../device/models";
+import { CHOOSE_MODEL, MODEL_BACKEND_LABELS, ModelCatalogSource } from "./modelCatalog";
 import { ModelPickerModal } from "../ModelPickerModal";
 import { chatBackendForRuntime } from "../../providers/runtimeBackend";
+import { cliEntries } from "./cliEntries";
 import { credentialSetupInputs, needsCredentialSetup } from "../../providers/setupState";
 import type { ChatControls } from "../../claude/chatControls";
 import type { ChatSession } from "./chatSession";
-import { contextGauge, estimateTokens, estimateTokensForChars, formatCost, formatTokens, sessionCost, type SessionUsage } from "../../usage/tokens";
+import { contextGauge, estimateTokens, estimateTokensForChars, formatCost, formatTokens, sessionCost, type RequestRef, type SessionUsage } from "../../usage/tokens";
+import { cliModelSettingKey } from "../../onboarding/providerSetupController";
+import { FACTS_CATALOG } from "../../models/catalog";
+import type { ModelPrice } from "../../models/prices";
 import { ActionModal, type ActionModalItem } from "../ActionModal";
 import { QuickOptionsModal } from "../QuickOptionsModal";
 import { quickNotice, CompanionNotice as Notice } from "../../notice";
@@ -58,6 +62,7 @@ export class HeaderControls {
   writeGrantPillEl!: HTMLElement;
   mcpStatusEl!: HTMLButtonElement;
   usageEl!: HTMLElement;
+  private gaugeEl: HTMLElement | null = null;
   gaugeFillEl!: HTMLElement;
   private disposeChrome: ((remove?: boolean) => void) | null = null;
   private headerEl: HTMLElement | null = null;
@@ -126,8 +131,8 @@ export class HeaderControls {
   /** Mount the context-window gauge + usage text into the composer's send group. */
   mountUsage(parent: HTMLElement): void {
     const usageRow = parent.createDiv({ cls: "cc-usage" });
-    const gauge = usageRow.createDiv({ cls: "cc-gauge", attr: { "aria-label": "Estimated context window used" } });
-    this.gaugeFillEl = gauge.createDiv({ cls: "cc-gauge-fill" });
+    this.gaugeEl = usageRow.createDiv({ cls: "cc-gauge", attr: { "aria-label": "Estimated context window used" } });
+    this.gaugeFillEl = this.gaugeEl.createDiv({ cls: "cc-gauge-fill" });
     this.usageEl = usageRow.createDiv({ cls: "cc-usage-text" });
   }
 
@@ -147,14 +152,15 @@ export class HeaderControls {
 
   /**
    * Recompute the context gauge (estimated input + reserved output vs the
-   * model's window) and render the running session totals. Called on input,
-   * after each response, and when the model changes.
+   * model's reported window) and render the running session totals. Called on
+   * input, after each response, and when the model changes.
    */
   updateUsageBar(): void {
     const { model: resolvedModel, provider } = this.plugin.router().chatProvider();
     const caps = this.plugin.router().chatCapabilities();
     const local = caps.local;
-    const model = local ? resolvedModel : this.controls?.model ?? this.plugin.settings.model;
+    const claude = provider.id === "anthropic" || provider.id === "claude-cli";
+    const model = provider.id === "anthropic" ? this.controls?.model || resolvedModel : resolvedModel;
     const device = provider.id === "device";
     const configuredOutput = this.controls?.maxTokens ?? this.plugin.settings.maxTokens;
     const reserved = device ? Math.min(configuredOutput, DEVICE_MAX_OUTPUT_TOKENS) : configuredOutput;
@@ -165,32 +171,49 @@ export class HeaderControls {
     const draft = this.deps.draft();
     const ctxAllowance = this.deps.anyContextEnabled() ? this.plugin.settings.contextCharBudget : 0;
     const project = this.chat.project;
-    const estIn = estimateTokens(this.plugin.composeSystemPrompt({ ...(project ? { project } : {}), compact: device })) + estimateTokens(convo) + estimateTokens(draft) + estimateTokensForChars(ctxAllowance);
+    const facts = FACTS_CATALOG[provider.id];
+    const ratio = facts && this.plugin.modelCatalogs()[facts].charsPerToken(model);
+    const estIn = estimateTokens(this.plugin.composeSystemPrompt({ ...(project ? { project } : {}), compact: device }), ratio) + estimateTokens(convo, ratio) + estimateTokens(draft, ratio) + estimateTokensForChars(ctxAllowance, ratio);
 
-    const g = contextGauge(estIn, model, reserved, device ? DEVICE_MAX_INPUT_TOKENS + DEVICE_MAX_OUTPUT_TOKENS : undefined);
-    this.gaugeFillEl.setCssStyles({ width: `${Math.round(g.fraction * 100)}%` });
-    this.gaugeFillEl.toggleClass("is-warn", g.fraction >= 0.75 && g.fraction < 0.92);
-    this.gaugeFillEl.toggleClass("is-danger", g.fraction >= 0.92);
+    const contextWindow = device ? DEVICE_MAX_INPUT_TOKENS + DEVICE_MAX_OUTPUT_TOKENS
+      : claude ? this.plugin.modelCatalogs().claude.contextWindow(model)
+      : undefined;
+    const g = contextWindow === undefined ? null : contextGauge(estIn, reserved, contextWindow);
+    this.gaugeEl?.toggleClass("is-hidden", g === null);
+    if (g) {
+      this.gaugeFillEl.setCssStyles({ width: `${Math.round(g.fraction * 100)}%` });
+      this.gaugeFillEl.toggleClass("is-warn", g.fraction >= 0.75 && g.fraction < 0.92);
+      this.gaugeFillEl.toggleClass("is-danger", g.fraction >= 0.92);
+    }
 
     const parts: string[] = [];
     if (local) {
       parts.push(device ? `~${formatTokens(estIn)} / ${formatTokens(DEVICE_MAX_INPUT_TOKENS)} input · on-device` : `~${formatTokens(estIn)} ctx · local (no metered cost)`);
       // Local turns report token counts too (Ollama), so show running totals
       // without a cost — the same shape as the OAuth/subscription branch.
-      if (this.session.requests > 0) {
+      if (this.session.requests.length > 0) {
         parts.push(`session ${formatTokens(this.session.inputTokens)}↑ ${formatTokens(this.session.outputTokens)}↓`);
       }
     } else {
-      parts.push(`~${formatTokens(estIn)} / ${formatTokens(g.window)} ctx`);
+      parts.push(g ? `~${formatTokens(estIn)} / ${formatTokens(g.window)} ctx` : `~${formatTokens(estIn)} ctx`);
       // OAuth subscription tokens don't bill per-token, so show token totals
-      // without a dollar estimate; API-key usage shows the estimated cost.
+      // without a dollar estimate; API-key usage shows the estimated cost
+      // when the price catalog lists the model.
       const oauth = !caps.metered;
-      if (this.session.requests > 0) {
+      if (this.session.requests.length > 0) {
         const totals = `session ${formatTokens(this.session.inputTokens)}↑ ${formatTokens(this.session.outputTokens)}↓`;
-        parts.push(oauth ? `${totals} · subscription` : `${totals} ≈ ${formatCost(sessionCost(this.session, model))}`);
+        const cost = oauth ? null : sessionCost(this.session, this.sessionPrices(provider.id));
+        parts.push(oauth ? `${totals} · subscription` : cost === null ? totals : `${totals} ≈ ${formatCost(cost)}`);
       }
     }
     this.usageEl.setText(parts.join("  ·  "));
+  }
+
+  /** Prices by request, asking the price catalog when it is due; a new answer repaints the totals. */
+  private sessionPrices(provider: string): (request: RequestRef) => ModelPrice | null {
+    const prices = this.plugin.modelPrices();
+    void prices.refresh(provider).then((changed) => { if (changed && this.usageEl) this.updateUsageBar(); });
+    return (request) => prices.price(request.provider, request.model);
   }
 
   /** Text only, next to the title; `null` hides it (empty text, CSS-collapsed). */
@@ -198,18 +221,31 @@ export class HeaderControls {
     this.projectLabelEl?.setText(name ?? "");
   }
 
+  /** A chat opened before any model was chosen takes the one chosen since. */
+  private adoptChosenModel(): void {
+    const { model, customModel } = this.plugin.settings;
+    const chosen = resolveModelId(model, customModel);
+    if (!this.controls || this.controls.model || !chosen) return;
+    this.controls.model = chosen;
+    this.deps.renderKnobs();
+  }
+
   refreshModelLabel(): void {
     if (!this.modelLabelEl) return;
+    this.adoptChosenModel();
     const backend = chatBackendForRuntime(this.plugin.settings.chatBackend, Platform.isMobile);
     const router = this.plugin.router();
     const resolved = router.chatProvider();
-    const servingBackend = ({ anthropic: "claude", "claude-cli": "claude-cli", "codex-cli": "codex-cli", "opencode-cli": "opencode-cli", "agy-cli": "agy-cli", ollama: "local", "openai-compat": "custom", device: "device" } as const)[resolved.provider.id];
-    const model = servingBackend === "claude" ? this.controls?.model ?? resolved.model : resolved.model;
+    const servingBackend = ({ anthropic: "claude", "claude-cli": "claude-cli", "codex-cli": "codex-cli", "opencode-cli": "opencode-cli", "agy-cli": "agy-cli", "acp-cli": "acp-cli", ollama: "local", "openai-compat": "custom", device: "device" } as const)[resolved.provider.id];
+    const catalogs = this.plugin.modelCatalogs();
+    const model = servingBackend === "claude" ? this.controls?.model || resolved.model : resolved.model;
     const label = servingBackend === "codex-cli" ? router.codexCli.modelLabel(model)
       : servingBackend === "opencode-cli" ? router.opencodeCli.modelLabel(model)
       : servingBackend === "agy-cli" ? router.agyCli.modelLabel(model)
-      : servingBackend === "device" ? DEVICE_MODELS.find(entry => entry.id === model)?.name ?? model
-      : modelLabel(model, this.plugin.claudeModels().models());
+      : servingBackend === "acp-cli" ? router.acpCli.modelLabel(model)
+      : !model ? CHOOSE_MODEL
+      : servingBackend === "local" || servingBackend === "custom" ? modelLabel(model)
+      : catalogs[servingBackend].label(model) ?? modelLabel(model);
     const serving = HEADER_BACKEND_LABELS[servingBackend];
     const prefix = backend === "auto" ? `Auto · ${serving}`
       : backend === servingBackend ? HEADER_BACKEND_LABELS[backend]
@@ -291,7 +327,7 @@ export class HeaderControls {
     ];
     if (!Platform.isMobile) {
       if (this.plugin.settings.memoryEnabled) {
-        items.push({ title: "Capture a Claude Code session…", icon: "import", run: () => void this.plugin.memory().openSessionPicker() });
+        items.push({ title: "Capture an agent session…", icon: "import", run: () => void this.plugin.memory().openSessionPicker() });
       }
       items.push({ title: "MCP bridge…", icon: "plug-zap", run: () => this.openMcpMenu(this.mcpStatusEl) });
     }
@@ -343,7 +379,7 @@ export class HeaderControls {
   /** Model picker opened by tapping the model name in the header. */
   openModelMenu(): void {
     this.modelPicker?.close();
-    const source = new ModelCatalogSource(this.plugin, () => this.controls.model, Platform.isMobile, this.plugin.claudeModels());
+    const source = new ModelCatalogSource(this.plugin, () => this.controls.model, Platform.isMobile);
     this.modelPicker = new ModelPickerModal(this.app, source, value => void this.onModelSelect(value), () => this.deps.openSettings());
     this.modelPicker.open();
   }
@@ -353,52 +389,41 @@ export class HeaderControls {
     this.writeGrantPillEl?.toggleClass("is-on", this.agentWriteAlways);
   }
 
-  /**
-   * Apply a model-switcher choice. Picking a `ollama:<model>` entry routes the
-   * chat to that local model (backend → local); picking a Claude model routes
-   * back to Claude (backend → auto, so it still falls back to local when needed).
-   */
+  /** Split only the route prefix. Local tags and custom IDs can contain colons. */
   async onModelSelect(value: string): Promise<void> {
-    const route = /^(auto|claude|claude-cli):/.exec(value);
-    if (route && (!Platform.isMobile || route[1] !== "claude-cli")) {
-      this.plugin.settings.chatBackend = route[1] as "auto" | "claude" | "claude-cli";
-      this.controls.model = value.slice(route[0].length);
-      if (this.plugin.claudeModels().models().some(model => model.id === this.controls.model)) this.plugin.settings.model = this.controls.model;
-      else { this.plugin.settings.model = "custom"; this.plugin.settings.customModel = this.controls.model; }
-    } else if (!Platform.isMobile && value.startsWith("codex-cli:")) {
-      this.plugin.settings.codexModel = value.slice("codex-cli:".length);
-      this.plugin.settings.chatBackend = "codex-cli";
-    } else if (!Platform.isMobile && value.startsWith("opencode-cli:")) {
-      this.plugin.settings.opencodeModel = value.slice("opencode-cli:".length);
-      this.plugin.settings.chatBackend = "opencode-cli";
-    } else if (!Platform.isMobile && value.startsWith("agy-cli:")) {
-      this.plugin.settings.agyModel = value.slice("agy-cli:".length);
-      this.plugin.settings.chatBackend = "agy-cli";
-    } else if (value.startsWith("device:")) {
-      const model = DEVICE_MODELS.find((m) => m.id === value.slice("device:".length));
-      if (!model) return;
-      this.plugin.settings.deviceChatModel = model.id;
-      this.plugin.settings.chatBackend = "device";
-    } else if (value.startsWith("ollama:")) {
-      this.plugin.settings.ollamaModel = value.slice("ollama:".length);
-      this.plugin.settings.chatBackend = "local";
-    } else if (value.startsWith("custom:")) {
-      // The picker now lists every endpoint model, so the choice has to land in
-      // settings — the router reads openaiCompatModel, not the select value.
-      this.plugin.settings.openaiCompatModel = value.slice("custom:".length);
-      this.plugin.settings.chatBackend = "custom";
-    } else {
-      this.controls.model = value;
-      if (this.plugin.settings.chatBackend === "local" || this.plugin.settings.chatBackend === "custom" || this.plugin.settings.chatBackend === "device" || this.plugin.settings.chatBackend === "codex-cli" || this.plugin.settings.chatBackend === "opencode-cli" || this.plugin.settings.chatBackend === "agy-cli") this.plugin.settings.chatBackend = "auto";
-    }
+    const { settings } = this.plugin;
+    const split = value.indexOf(":");
+    const route = value.substring(0, split);
+    const id = value.slice(split + 1);
+    if (Platform.isMobile && route.endsWith("-cli")) return;
+    if (route === "claude-cli") {
+      settings.claudeCodeModel = id;
+      settings.chatBackend = route;
+    } else if (route === "auto" || route === "claude") {
+      // The mobile API fallback can change models while preserving the synced CLI preference.
+      if (route !== chatBackendForRuntime(settings.chatBackend, Platform.isMobile)) settings.chatBackend = route;
+      if (id) this.controls.model = id;
+      if (id && id !== settings.customModel.trim()) {
+        const reported = id === settings.model || this.plugin.modelCatalogs().claude.models().some(model => model.id === id);
+        Object.assign(settings, modelSelection(id, reported));
+      }
+    } else if (route === "codex-cli" || route === "opencode-cli" || route === "agy-cli" || route === "acp-cli") {
+      settings[cliModelSettingKey(route)] = id;
+      settings.chatBackend = route;
+    } else if (route === "device") {
+      if (!this.plugin.modelCatalogs().device.models().some(model => model.id === id)) return;
+      settings.deviceChatModel = id;
+      settings.chatBackend = route;
+    } else if (route === "ollama") {
+      settings.ollamaModel = id;
+      settings.chatBackend = "local";
+    } else if (route === "custom") {
+      settings.openaiCompatModel = id;
+      settings.chatBackend = route;
+    } else return;
     await this.plugin.saveSettings();
     const router = this.plugin.router();
-    const activeBackend = this.plugin.settings.chatBackend;
-    const cli = activeBackend === "claude-cli" ? router.claudeCli
-      : activeBackend === "codex-cli" ? router.codexCli
-      : activeBackend === "opencode-cli" ? router.opencodeCli
-      : activeBackend === "agy-cli" ? router.agyCli
-      : null;
+    const cli = cliEntries(router).find(({ backend }) => backend.id === settings.chatBackend)?.provider;
     if (cli && !cli.hasCredentials?.() && cli.available?.() && cli.refresh) {
       void cli.refresh().then(() => {
         this.deps.renderKnobs();
@@ -411,7 +436,6 @@ export class HeaderControls {
     this.refreshModelLabel();
     this.refreshCapabilityIndicators(); // provider changed → gates + reasoning
     this.updateUsageBar();
-    void this.refreshBackendPill();
   }
 
   /** Re-derive agent capability + reasoning state for the controls row (async, backend-aware). */

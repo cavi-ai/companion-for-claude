@@ -17,10 +17,11 @@ import {
   type TurnExecutionHost,
 } from "../../src/view/chat/turnExecution";
 import { conversationFakes } from "../fakes/conversations";
+import { CHOSEN_MODEL } from "../fakes/modelCatalogs";
 
 interface HarnessOptions {
   settings?: Partial<PluginSettings>;
-  backend?: "claude" | "local" | "auto" | "claude-cli";
+  backend?: "claude" | "local" | "custom" | "auto" | "claude-cli";
   providerId?: Provider["id"];
   caps?: { cli: boolean; local: boolean };
   toolCapable?: boolean | (() => Promise<boolean>);
@@ -38,8 +39,10 @@ function createHarness(opts: HarnessOptions = {}) {
   (app.workspace as unknown as { getActiveViewOfType(): null; getActiveFile(): null }).getActiveViewOfType = () => null;
   (app.workspace as unknown as { getActiveFile(): null }).getActiveFile = () => null;
 
+  const chooseModel = vi.fn();
   const settings: PluginSettings = {
     ...structuredClone(DEFAULT_SETTINGS),
+    model: CHOSEN_MODEL,
     agentModeEnabled: false,
     agentAutoContinue: false,
     context: { activeNote: false, selection: false, linkedNotes: false, searchVault: false },
@@ -141,6 +144,7 @@ function createHarness(opts: HarnessOptions = {}) {
     agentTurn,
     streamTurn,
     refreshBackendPill: vi.fn(),
+    chooseModel,
     refreshTabTitle: vi.fn(),
     setSending,
     clearInterruptedTurnRow: vi.fn(),
@@ -164,6 +168,7 @@ function createHarness(opts: HarnessOptions = {}) {
     deps,
     execution,
     spies: {
+      chooseModel,
       agentTurn,
       streamTurn,
       beginAssistantRender,
@@ -189,6 +194,32 @@ function createHarness(opts: HarnessOptions = {}) {
 
 beforeEach(() => {
   clearNotices();
+});
+
+describe("a chat without a chosen model", () => {
+  it.each(["anthropic", "claude-cli", "openai-compat"] as const)("opens the model picker instead of sending on %s", async (providerId) => {
+    const h = createHarness({ settings: { model: "" }, providerId, caps: { cli: providerId === "claude-cli", local: false } });
+    expect(await h.execution.run("hello")).toBe(false);
+    expect(h.spies.chooseModel).toHaveBeenCalledOnce();
+    expect(getNoticeMessages()).toEqual(["Choose a model for this chat, then send again."]);
+    expect(h.fakes.conversations.list()).toEqual([]);
+  });
+
+  it("sends when the turn names its own model", async () => {
+    const h = createHarness({ settings: { model: "" } });
+    expect(await h.execution.run("hello", undefined, undefined, { model: CHOSEN_MODEL })).toBe(true);
+    expect(h.spies.chooseModel).not.toHaveBeenCalled();
+  });
+
+  it.each(["ollama", "openai-compat"] as const)("preserves the draft on %s when only the template names a model", async (providerId) => {
+    const backend = providerId === "ollama" ? "local" : "custom";
+    const h = createHarness({ backend, settings: { chatBackend: backend, model: "" }, providerId, caps: { cli: false, local: true } });
+    expect(await h.execution.run("hello", undefined, undefined, { model: "template-model" })).toBe(false);
+    expect(h.spies.chooseModel).toHaveBeenCalledOnce();
+    expect(h.deps.consumeDraft).not.toHaveBeenCalled();
+    expect(h.spies.streamTurn).not.toHaveBeenCalled();
+    expect(h.fakes.conversations.list()).toEqual([]);
+  });
 });
 
 describe("mergePinnedPaths", () => {
@@ -257,7 +288,7 @@ describe("resolveCappedTurnAction", () => {
       id: "turn-1",
       state,
       backend: "claude",
-      model: DEFAULT_SETTINGS.model,
+      model: CHOSEN_MODEL,
       mode: "act",
       createdAt: 1,
       updatedAt: 1,
@@ -351,6 +382,25 @@ describe("TurnExecution", () => {
     expect(prompt).toContain("Pinned note body");
   });
 
+  it.each([
+    ["partial text on a direct turn", false, "Partial", "The model declined this request (category: reasoning extraction). Declined. Select Regenerate to try again, or rephrase the question."],
+    ["no text on an agent turn", true, "", "The model declined this request (category: reasoning extraction). Declined. Rephrase the question and send it again, or pick another model."],
+  ])("shows a refusal notice for %s", async (_name, agent, text, notice) => {
+    const result: AgentTurnResult = { text, trace: [], refusal: { category: "reasoning_extraction", explanation: "Declined." } };
+    const h = createHarness({ settings: { agentModeEnabled: agent }, toolCapable: agent, agentResult: result, streamResult: result });
+    const notices: string[] = [];
+    let settled: AgentTurnResult | undefined;
+    h.deps.beginAssistantRender = () => (conversationId, turnService) => turnService.subscribe(conversationId, (message) => {
+      for (const event of message.kind === "replay" ? message.events : [message]) {
+        if (event.kind === "notice") notices.push(event.text);
+        if (event.kind === "done") settled = event.result;
+      }
+    });
+    await h.execution.run("Question");
+    expect(notices).toEqual([notice]);
+    expect(settled?.text).toBe(text);
+  });
+
   it("rolls back currentTurn, unregisters, interrupts, and notifies when setTurnContext throws", async () => {
     const h = createHarness();
     const unregisterSpy = vi.fn();
@@ -436,11 +486,12 @@ describe("TurnExecution", () => {
     const onRefresh = vi.fn();
     const h = createHarness({
       backend: "claude-cli",
+      settings: { chatBackend: "claude-cli", claudeCodeModel: CHOSEN_MODEL },
       caps: { cli: false, local: false },
       cliAvailable: true,
       cliRefresh: async () => { onRefresh(); },
     });
-    onRefresh.mockImplementation(() => { h.chat.controls.model = "claude-opus-4-6"; });
+    onRefresh.mockImplementation(() => { h.settings.claudeCodeModel = "claude-opus-4-6"; });
     const beginSpy = vi.spyOn(h.fakes.conversations, "beginTurn");
 
     const result = await h.execution.run("Model switched mid-preflight");

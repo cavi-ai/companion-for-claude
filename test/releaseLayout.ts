@@ -8,7 +8,7 @@ const sourceLayout = path.basename(path.resolve(pluginRoot)) === "obsidian-plugi
   && existsSync(path.join(sourceRoot, ".gitmodules"));
 
 /** The standalone mirror carries exact source inputs exported at generation. */
-export function sourceInput(relative: "native-ios/Resources/Model.json" | ".github/workflows/release-obsidian-plugin.yml"): string {
+export function sourceInput(relative: ".github/workflows/release-obsidian-plugin.yml"): string {
   return sourceLayout
     ? path.join(sourceRoot, relative)
     : path.join(pluginRoot, "test/fixtures/source-layout", relative);
@@ -17,4 +17,8 @@ export function sourceInput(relative: "native-ios/Resources/Model.json" | ".gith
 /** Source assets are merged into the standalone mirror's assets directory. */
 export function documentationAsset(name: string, fromSourceRoot = false): string {
   return path.join(sourceLayout && fromSourceRoot ? sourceRoot : pluginRoot, "assets", name);
+}
+
+export function documentationGuide(name: string): string {
+  return path.join(sourceLayout ? sourceRoot : pluginRoot, "guides", `${name}.md`);
 }

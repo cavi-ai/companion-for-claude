@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS } from "../../src/types";
 import { conversationFakes } from "../fakes/conversations";
+import { CHOSEN_MODEL } from "../fakes/modelCatalogs";
 
-const input = { backend: "claude", model: DEFAULT_SETTINGS.model, mode: "ask" } as const;
+const input = { backend: "claude", model: CHOSEN_MODEL, mode: "ask" } as const;
 
 describe("conversation fakes settings", () => {
   it("applies the settings object the caller passes", async () => {

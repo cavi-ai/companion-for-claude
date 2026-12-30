@@ -1,13 +1,14 @@
 // The registry as agents read it (ontology_get). Pure.
 
 import type { ResolvedType } from "./types";
+import { requiredLink, singleLink } from "./relations";
 
 export interface TypeSummary {
   name: string;
   lineage: string[];
   version: number;
   properties: Array<{ key: string; type: string; required: boolean; description?: string }>;
-  relations: Array<{ key: string; targets: string[]; description?: string }>;
+  relations: Array<{ key: string; targets: string[]; cardinality: "one" | "many"; required: boolean; description?: string }>;
 }
 
 export interface OntologyDescription {
@@ -21,7 +22,11 @@ function summarize(t: ResolvedType): TypeSummary {
     lineage: [...t.lineage],
     version: t.version,
     properties: t.properties.map((p) => ({ key: p.key, type: p.type, required: p.required, ...(p.description !== undefined ? { description: p.description } : {}) })),
-    relations: t.relations.map((r) => ({ key: r.key, targets: [...r.targets], ...(r.description !== undefined ? { description: r.description } : {}) })),
+    relations: t.relations.map((r) => ({
+      key: r.key, targets: [...r.targets], cardinality: singleLink(t.name, r.key) ? "one" : "many",
+      required: requiredLink(t.name, r.key),
+      ...(r.description !== undefined ? { description: r.description } : {}),
+    })),
   };
 }
 

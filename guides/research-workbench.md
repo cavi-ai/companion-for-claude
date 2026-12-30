@@ -25,6 +25,50 @@
 - New evidence and claims arrive as proposed; you check them before they count.
 - Draft steps preview a section and wait for Accept before writing to the document.
 
+## Research questions
+
+The project holds the main question. Give each subquestion a short title
+and a distinct, answerable question. Keep the study design in the body.
+For example, identify what stays constant across comparisons, which
+observations would distinguish competing explanations and what remains
+uncertain. Include units, time windows and source links when known.
+
+Use the exact `Project.md` path returned by `research_project_create` for
+`research_*` calls. For a subquestion, check `ontology_get` for
+`research-question`, then call `note_create` with these arguments.
+
+```json
+{
+  "type": "research-question",
+  "title": "Q1 Seasonal effect",
+  "properties": {
+    "project": "[[Research/Estuary/Project.md]]",
+    "question": "Does salinity differ between wet and dry seasons at matched tides?",
+    "status": "open"
+  },
+  "content": "## Comparison\n\nMatch tide and station across seasons.\n\n## Competing explanation\n\nCheck whether a change in sampling depth explains the difference."
+}
+```
+
+Use one quoted wikilink for `properties.project`. Optional `properties.about`
+also takes one link to a verified record in the project. Companion chooses
+the Questions folder and supplies the title and question once. Leave both
+out of `content`. Use `resolved` when the question has been answered.
+
+Read back the first note. Check `counts.questions` and `counts.issues` in
+`research_project_read` before continuing and after each batch. The path
+samples may omit entries. On a discrepancy stop and run `research_audit`.
+Report the exact path for correction in Obsidian. Never bypass protected
+fields by moving, overwriting or recreating a record.
+
+Keep the original source title, including punctuation. For a vault clipping,
+pass its path as `asset` and its full text as `captured_text` in
+`research_source_import`. Retry an incomplete web capture with the same URL.
+The retry fills missing text in the original note and preserves annotations.
+Reuse the returned path and verify the saved text, source and locator before
+reviewing evidence. Keep speculative
+material distinct from evidence supporting a claim.
+
 ## Claim statuses
 
 The first matching row applies.
@@ -57,7 +101,6 @@ Audit and analysis findings appear as Fix first rows and as notes on the claim c
 - A `claude-provenance` block at the end of the note records each section's claim, passages, and citations.
 - The block renders as References in Reading view and Live Preview.
 - Renaming a managed heading detaches that section until the heading is restored or the outline is rebuilt.
-- Clean up format converts older notes to this layout.
 
 ## Claim-preserving revision
 

@@ -1,0 +1,30 @@
+[
+  {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "connections": [
+      {
+        "type": "credential",
+        "id": "cred_1",
+        "label": "API key",
+        "method": "key"
+      }
+    ]
+  },
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "connections": [
+      {
+        "type": "env",
+        "name": "OPENAI_API_KEY"
+      },
+      {
+        "type": "credential",
+        "id": "cred_2",
+        "label": "ChatGPT",
+        "method": "oauth"
+      }
+    ]
+  }
+]

@@ -28,7 +28,7 @@ type InboxEnrichOutcome = Awaited<ReturnType<WorkspaceViews["enrichInboxItem"]>>
 /** The plugin capabilities the Inbox uses. */
 export type InboxHost = { semantic: () => Pick<SemanticController, "suspendReindex"> } & Pick<
   ClaudeCompanionPlugin,
-  | "activity" | "clipperSetup" | "enrichDiagnostics" | "noteFlows"
+  | "activity" | "batchRuns" | "clipperSetup" | "enrichDiagnostics" | "noteFlows"
   | "orders" | "organizeClippings" | "settings" | "shell"
   | "triageClippingsWithPicker" | "utilityRouting" | "views"
 >;
@@ -280,7 +280,10 @@ export class InboxView extends ItemView {
     const list = section.createDiv({ cls: "cc-inbox-list" });
     for (const item of typed.slice(0, TYPED_LIST_LIMIT)) {
       this.renderInboxRow(list, item, {
-        meta: { cls: `cc-inbox-type cc-inbox-type-${item.type}`, text: item.type },
+        meta: {
+          cls: `cc-inbox-type cc-inbox-type-${item.type}`,
+          text: item.needsTranscript ? "video · Transcript summary unavailable" : item.type,
+        },
       });
     }
   }
@@ -372,7 +375,7 @@ export class InboxView extends ItemView {
   private renderFileFeedback(row: HTMLElement, path: string): void {
     const batch = this.enrichmentBatch();
     const detail = batch?.details.filter(item => item.key === path).at(-1);
-    const known = this.enrichmentFeedback.get(path);
+    const known = this.enrichmentFeedback.get(path) ?? this.batchRunFeedback(path);
     const feedback = batch?.state === "running"
       ? known?.state === "error"
         ? known
@@ -390,6 +393,14 @@ export class InboxView extends ItemView {
       attr: { role: "status", "aria-live": "polite" },
     });
     this.enrichmentStatusEls.set(path, el);
+  }
+
+  /** Where a note stands in a submitted batch. */
+  private batchRunFeedback(path: string): InboxFeedback | undefined {
+    const runs = this.plugin.batchRuns();
+    if (runs.waiting("enrich").has(path)) return { state: "running", message: "Waiting for batch results" };
+    const failure = runs.failure("enrich", path);
+    return failure === undefined ? undefined : { state: "error", message: `Couldn't enrich — ${safeActivityDetail(failure)}` };
   }
 
   private updateFileFeedbackEl(path: string, feedback: InboxFeedback): void {
@@ -540,6 +551,37 @@ export class InboxView extends ItemView {
 
   private async enrichAll(items: InboxItem[]): Promise<void> {
     if (this.batchBusy()) return;
+    const rest = this.plugin.batchRuns().enabled() ? await this.submitBatch(items) : items;
+    if (rest.length > 0) await this.enrichEach(rest);
+  }
+
+  /** Submits the notes as a batch; resolves to the ones left to enrich one at a time. */
+  private async submitBatch(items: InboxItem[]): Promise<InboxItem[]> {
+    this.batchOperation = "enrich";
+    this.setOperationFeedback("running", `Preparing ${items.length} note${items.length === 1 ? "" : "s"} for a batch…`);
+    let rest: InboxItem[] = [];
+    try {
+      for (const item of items) this.enrichmentFeedback.delete(item.path);
+      await this.renderSafely();
+      const started = await this.plugin.batchRuns().start("enrich", items.map(({ path }) => path));
+      const left = new Set(started.rest);
+      rest = items.filter(({ path }) => left.has(path));
+      const failed = [...started.handled.values()].filter(({ ok }) => !ok).length;
+      const waiting = started.waiting.length;
+      this.setOperationFeedback(failed > 0 ? "error" : "success", [
+        waiting > 0 ? `${waiting} note${waiting === 1 ? " is" : "s are"} waiting for batch results.` : "",
+        failed > 0 ? `${failed} failed.` : "",
+      ].filter(Boolean).join(" ") || `Typed ${started.handled.size} source note${started.handled.size === 1 ? "" : "s"}.`);
+    } catch (error) {
+      this.setOperationFeedback("error", `Inbox enrichment stopped — ${safeActivityDetail(error instanceof Error ? error.message : String(error))}`);
+    } finally {
+      this.batchOperation = null;
+    }
+    if (rest.length === 0) await this.renderSafely();
+    return rest;
+  }
+
+  private async enrichEach(items: InboxItem[]): Promise<void> {
     this.batchOperation = "enrich";
     const releaseReindex = this.plugin.semantic().suspendReindex();
     this.setOperationFeedback("running", `Enriching ${items.length} note${items.length === 1 ? "" : "s"}…`);

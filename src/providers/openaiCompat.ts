@@ -3,10 +3,15 @@ import type { StreamHandlers } from "../types";
 import { type ApiMessage, type CompletionRequest, type Provider, type ProviderStatus, ProviderError, isAbort, textContent } from "./types";
 import { systemWithSchema } from "./schemaPrompt";
 import { readStreamBody } from "./streamBody";
+import { mergeDetectedModels } from "./localModels";
+import { RequestLimitError, withinRequestLimit } from "../models/requestLimit";
+import { NO_EMBEDDING_MODEL } from "../semantic/recovery";
+
+const NO_MODEL = "No endpoint model selected. Choose one in the chat model picker or in Companion settings.";
 
 function modelIds(json: unknown): string[] {
   const result = json as { data?: Array<{ id?: string }> } | null;
-  return (result?.data ?? []).map((model) => model.id ?? "").filter(Boolean);
+  return mergeDetectedModels((result?.data ?? []).map((model) => model?.id));
 }
 
 /**
@@ -46,9 +51,11 @@ export class OpenAICompatProvider implements Provider {
   }
 
   private body(req: CompletionRequest, stream: boolean): string {
+    const model = req.model.trim() || this.defaultModel.trim();
+    if (!model) throw new ProviderError(NO_MODEL);
     const system = systemWithSchema(req);
     return JSON.stringify({
-      model: req.model || this.defaultModel,
+      model,
       stream,
       ...(req.responseFormat === "json" ? { response_format: { type: "json_object" } } : {}),
       temperature: req.temperature ?? 0.7,
@@ -124,7 +131,7 @@ export class OpenAICompatProvider implements Provider {
   async test(requiredModel?: string): Promise<ProviderStatus> {
     if (requiredModel === "") return { ok: false, detail: "Enter the model ID listed by your endpoint." };
     try {
-      const res = await requestUrl({ url: `${this.base()}/models`, method: "GET", headers: this.headers(), throw: false });
+      const res = await withinRequestLimit(requestUrl({ url: `${this.base()}/models`, method: "GET", headers: this.headers(), throw: false }));
       if (res.status < 200 || res.status >= 300) {
         return { ok: false, detail: `Endpoint at ${this.base()} answered ${res.status}. Check the host and API key.` };
       }
@@ -139,13 +146,14 @@ export class OpenAICompatProvider implements Provider {
     }
   }
 
-  /** List models the server exposes (for the settings dropdown). */
+  /** The models the server exposes: none when it cannot be reached; rejects when it does not answer in time. */
   async listModels(): Promise<string[]> {
     try {
-      const res = await requestUrl({ url: `${this.base()}/models`, method: "GET", headers: this.headers(), throw: false });
+      const res = await withinRequestLimit(requestUrl({ url: `${this.base()}/models`, method: "GET", headers: this.headers(), throw: false }));
       if (res.status < 200 || res.status >= 300) return [];
       return modelIds(res.json);
     } catch (e) {
+      if (e instanceof RequestLimitError) throw e;
       console.debug("Claude Companion: failed to list OpenAI-compat models", e);
       return [];
     }
@@ -154,6 +162,7 @@ export class OpenAICompatProvider implements Provider {
   /** Embed via POST /v1/embeddings; one vector per input in order. */
   async embed(model: string, input: string[]): Promise<number[][]> {
     if (input.length === 0) return [];
+    if (!model.trim()) throw new ProviderError(NO_EMBEDDING_MODEL);
     const res = await requestUrl({
       url: `${this.base()}/embeddings`,
       method: "POST",

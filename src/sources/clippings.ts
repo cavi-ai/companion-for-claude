@@ -8,6 +8,9 @@ import { CompanionNotice as Notice } from "../notice";
 import type { ActivityStore } from "../activity/store";
 import { beginActivity } from "../activity/progress";
 import { noteExcerpt } from "../markdown/excerpt";
+import { fnv1aHex } from "../hashing";
+import { mergeSourceMarkdown } from "./frontmatterMerge";
+import { managedNoteType } from "./watcher";
 import { readFrontmatter, stripFrontmatter } from "../markdown/frontmatter";
 import type { ProviderRouter } from "../providers/router";
 import { UtilityUnavailableError } from "../providers/endpointPolicy";
@@ -297,7 +300,7 @@ export class ClippingsController {
       new Notice("Set a clippings inbox folder in Companion settings first.");
       return;
     }
-    const files = this.app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(`${folder}/`) && f.name !== "Triage.md");
+    const files = this.app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(`${folder}/`) && !/^Triage(?: \d+)?$/i.test(f.basename));
     if (files.length === 0) {
       new Notice(`No clippings in ${folder}/ yet — clip something first.`);
       return;
@@ -308,6 +311,7 @@ export class ClippingsController {
       for (const file of files) {
         progress.setMessage(file.path);
         const content = await this.app.vault.cachedRead(file);
+        if (managedNoteType(content)) continue;
         if (isSourceEnriched(content)) {
           results.push({ path: file.path, outcome: null });
           continue;
@@ -335,6 +339,7 @@ export class ClippingsController {
       const notes: TriageNote[] = [];
       for (const file of files.filter((f) => included.has(f.path))) {
         const content = await this.app.vault.cachedRead(file);
+        if (managedNoteType(content)) continue;
         const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
         const tags = Array.isArray(fm?.tags) ? fm.tags.map(String) : typeof fm?.tags === "string" ? [fm.tags] : [];
         notes.push({
@@ -347,6 +352,7 @@ export class ClippingsController {
         });
       }
 
+      if (!notes.length) throw new Error("No eligible clippings in this folder.");
       progress.setMessage("Grouping research themes");
       const { text: raw } = await this.deps.router().complete("chat", {
         system: TRIAGE_SYSTEM,
@@ -362,21 +368,13 @@ export class ClippingsController {
         for (const path of group.paths) {
           const file = this.app.vault.getAbstractFileByPath(path);
           if (!(file instanceof TFile)) continue;
-          await this.app.fileManager.processFrontMatter(file, (fm) => {
-            const record = fm as Record<string, unknown>;
-            const raw = record.tags;
-            const existing: string[] = Array.isArray(raw) ? raw.map(String) : typeof raw === "string" ? [raw] : [];
-            record.tags = [...new Set([...existing, tag])];
-          });
+          await this.app.vault.process(file, current =>
+            managedNoteType(current) ? current : mergeSourceMarkdown(current, { tags: [tag] }));
         }
       }
 
-      const triagePath = normalizePath(`${folder}/Triage.md`);
       const board = renderTriageNote(groups, new Map(notes.map((n) => [n.path, n])), new Date().toISOString());
-      this.deps.enrichment().markEnrichRecentlyWritten(triagePath);
-      const existing = this.app.vault.getAbstractFileByPath(triagePath);
-      if (existing instanceof TFile) await this.app.vault.modify(existing, board);
-      else await this.app.vault.create(triagePath, board);
+      const triagePath = await this.saveBoard(folder, board);
       const skippedNote = partition.failed > 0 ? ` (${partition.failed} skipped: could not enrich)` : "";
       new Notice(`Themes: ${groups.length} theme${groups.length === 1 ? "" : "s"} across ${notes.length} clipping${notes.length === 1 ? "" : "s"} → ${triagePath}${skippedNote}`);
       const boardFile = this.app.vault.getAbstractFileByPath(triagePath);
@@ -388,6 +386,29 @@ export class ClippingsController {
       new Notice(`Finding themes failed${hint ? ` — ${hint}` : ` — ${e instanceof Error ? e.message : String(e)}`}`);
     } finally {
       progress.finish();
+    }
+  }
+
+  private async saveBoard(folder: string, board: string): Promise<string> {
+    const output = board + `<!-- companion-triage ${fnv1aHex(board)} -->\n`;
+    for (let n = 1; ; n++) {
+      const path = normalizePath(`${folder}/Triage${n === 1 ? "" : " " + n}.md`);
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      if (!existing) {
+        this.deps.enrichment().markEnrichRecentlyWritten(path);
+        await this.app.vault.create(path, output);
+        return path;
+      }
+      if (!(existing instanceof TFile)) continue;
+      const saved = await this.app.vault.read(existing);
+      const marker = /<!-- companion-triage ([a-f0-9]{8}) -->\n$/.exec(saved);
+      if (!marker || marker[1] !== fnv1aHex(saved.slice(0, marker.index))) continue;
+      this.deps.enrichment().markEnrichRecentlyWritten(path);
+      await this.app.vault.process(existing, current => {
+        if (current !== saved) throw new Error("Triage board changed. Retry to preserve your edits.");
+        return output;
+      });
+      return path;
     }
   }
 

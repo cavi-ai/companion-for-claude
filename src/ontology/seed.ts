@@ -27,19 +27,6 @@ function fromSourceSchema(sourceType: SourceType): TypeDef {
   };
 }
 
-const SOURCE_SEED_V1: TypeDef = {
-  name: "source", version: 1, extendsType: "entity",
-  properties: [
-    { key: "url", type: "string", required: false, description: "where this was captured from" },
-    { key: "captured_at", type: "string", required: false },
-    { key: "asset", type: "string", required: false, description: "vault path of the captured asset file" },
-    { key: "source_enriched", type: "boolean", required: false },
-    { key: "schema_version", type: "number", required: false },
-    { key: "enriched_by", type: "string", required: false },
-  ],
-  relations: [{ key: "about", targets: ["entity"], description: "what this source is about" }],
-};
-
 export const SEED_TYPES: TypeDef[] = [
   { name: "entity", version: 1, properties: [], relations: [{ key: "related", targets: ["entity"], description: "any related typed note" }] },
   {
@@ -72,12 +59,17 @@ export const SEED_TYPES: TypeDef[] = [
     ],
   },
   {
-    ...SOURCE_SEED_V1,
-    version: 2,
+    name: "source", version: 2, extendsType: "entity",
     properties: [
-      ...SOURCE_SEED_V1.properties,
+      { key: "url", type: "string", required: false, description: "where this was captured from" },
+      { key: "captured_at", type: "string", required: false },
+      { key: "asset", type: "string", required: false, description: "vault path of the captured asset file" },
+      { key: "source_enriched", type: "boolean", required: false },
+      { key: "schema_version", type: "number", required: false },
+      { key: "enriched_by", type: "string", required: false },
       { key: "curation_status", type: "string", required: false },
     ],
+    relations: [{ key: "about", targets: ["entity"], description: "what this source is about" }],
   },
   fromSourceSchema("article"),
   fromSourceSchema("video"),
@@ -224,83 +216,14 @@ export const SEED_TYPES: TypeDef[] = [
   },
 ];
 
-/** Earlier seeds whose properties differ from the frontmatter Companion writes. */
-const SUPERSEDED_SEED_TYPES: TypeDef[] = [
-  SOURCE_SEED_V1,
-  {
-    name: "research-source", version: 1, extendsType: "entity",
-    properties: [
-      { key: "sourceKind", type: "string", required: true },
-      { key: "canonicalId", type: "string", required: false },
-      { key: "url", type: "string", required: false },
-      { key: "asset", type: "string", required: false },
-      { key: "contentFingerprint", type: "string", required: false },
-    ],
-    relations: [{ key: "project", targets: ["research-project"], description: "owning research project" }],
-  },
-  {
-    name: "evidence", version: 1, extendsType: "entity",
-    properties: [
-      { key: "source_fingerprint", type: "string", required: false },
-      { key: "locator_kind", type: "string", required: false },
-      { key: "locator_value", type: "string", required: false },
-      { key: "excerpt", type: "string", required: true },
-      { key: "interpretation", type: "string", required: false },
-      { key: "reviewState", type: "string", required: true },
-      { key: "model", type: "string", required: false },
-    ],
-    relations: [
-      { key: "source", targets: ["research-source"], description: "source record this evidence came from" },
-      { key: "project", targets: ["research-project"], description: "owning research project" },
-    ],
-  },
-  {
-    name: "claim", version: 1, extendsType: "entity",
-    properties: [
-      { key: "proposition", type: "string", required: true },
-      { key: "confidence", type: "string", required: true },
-      { key: "reviewState", type: "string", required: true },
-      { key: "limitations", type: "string[]", required: true },
-    ],
-    relations: [
-      { key: "supports", targets: ["evidence"], description: "evidence supporting this claim" },
-      { key: "challenges", targets: ["evidence"], description: "evidence challenging this claim" },
-      { key: "contextualizes", targets: ["evidence"], description: "evidence providing context for this claim" },
-      { key: "project", targets: ["research-project"], description: "owning research project" },
-    ],
-  },
-  {
-    name: "research-document", version: 1, extendsType: "entity",
-    properties: [{ key: "documentKind", type: "string", required: true }],
-    relations: [
-      { key: "claims", targets: ["claim"], description: "claims used by this document" },
-      { key: "project", targets: ["research-project"], description: "owning research project" },
-    ],
-  },
-];
-
-/** The schema note an earlier seed wrote for this file, when Seed ontology may replace an unedited copy. */
-function supersededSeedContent(fileName: string): string | undefined {
-  const def = SUPERSEDED_SEED_TYPES.find((d) => `${d.name}.md` === fileName);
-  return def ? schemaNoteContent(def) : undefined;
-}
-
 export interface SeedWrite {
   fileName: string;
   content: string;
-  /** Replaces an unedited superseded seed note instead of creating a missing one. */
-  upgrade: boolean;
 }
 
-/** Schema notes to write: each missing type, and each superseded seed note nobody edited. Edited notes are never touched. */
-export function planSeed(current: (fileName: string) => string | null): SeedWrite[] {
-  const out: SeedWrite[] = [];
-  for (const f of seedFiles()) {
-    const existing = current(f.fileName);
-    if (existing === null) out.push({ ...f, upgrade: false });
-    else if (existing === supersededSeedContent(f.fileName)) out.push({ ...f, upgrade: true });
-  }
-  return out;
+/** Schema notes to write: one for each missing type. Existing notes are never touched. */
+export function planSeed(exists: (fileName: string) => boolean): SeedWrite[] {
+  return seedFiles().filter((f) => !exists(f.fileName));
 }
 
 function yamlBlock(def: TypeDef): string {

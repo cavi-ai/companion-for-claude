@@ -1,8 +1,19 @@
-// Typed relations as frontmatter wikilink lists (spec 2026-07-08). Parsing and
+// Typed relations as frontmatter wikilinks (spec 2026-07-08). Parsing and
 // edge extraction are pure; serialization reuses indexing/buildFrontmatter's
 // quoting (wikilinks contain '[' so they always emit quoted).
 
 import type { ResolvedType } from "./types";
+import { RESEARCH_TYPE_NAMES } from "../research/types";
+
+/** The canonical research parser requires one link for these relations, even in an already seeded vault. */
+export function singleLink(type: string, key: string): boolean {
+  return requiredLink(type, key) || (type === "research-question" && key === "about");
+}
+
+export function requiredLink(type: string, key: string): boolean {
+  return (key === "project" && RESEARCH_TYPE_NAMES.some((name) => name === type))
+    || (type === "evidence" && key === "source");
+}
 
 export interface RelationEdge {
   /** Vault path of the note holding the relation field. */

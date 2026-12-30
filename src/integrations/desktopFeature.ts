@@ -1,16 +1,18 @@
 // Desktop integrations: the setup modal, its Claude Code and Claude Desktop
 // controller, and the read-only MCP bridge preparation behind it.
 
-import { FileSystemAdapter, Platform, type App } from "obsidian";
+import { FileSystemAdapter, Platform, requestUrl, type App } from "obsidian";
 import { CompanionNotice as Notice } from "../notice";
 import { sourceActivityDetail } from "../sources/controller";
 import { generateToken, resolveMcpToken } from "../mcp/clientConfig";
 import type { ProviderRouter } from "../providers/router";
 import type { PluginSettings } from "../types";
 import { ChoiceModal } from "../view/ChoiceModal";
-import { DesktopIntegrationsModal, type DesktopIntegrationsController } from "../view/DesktopIntegrationsModal";
+import { DesktopIntegrationsModal, type DesktopIntegrationConfirmationTarget, type DesktopIntegrationsController } from "../view/DesktopIntegrationsModal";
 import type { ManagedProcessPort } from "../build/desktopExecutor";
+import { fetchAgentRelease, type AgentRelease } from "./agentInstaller";
 import { CLI_HOST_LABELS, type CliHost } from "./cliHosts";
+import { installerHosts } from "./hosts";
 import { claudeDesktopConfigPath, type DesktopPlatform } from "./desktop";
 import { DesktopIntegrationCoordinator, type DesktopIntegrationRuntime } from "./desktopCoordinator";
 import type { ConnectionVault } from "./desktopExtension";
@@ -26,7 +28,7 @@ export interface DesktopFeatureDeps {
   openCompanionSettings: () => void;
   openObsidianCliSettings: () => void;
   runtimeLoader: () => Promise<{
-    createNodeDesktopRuntime(platform: DesktopPlatform, homeDir: string, env: Record<string, string | undefined>, bridge?: BridgeSetupInput, vault?: ConnectionVault): Promise<DesktopIntegrationRuntime>;
+    createNodeDesktopRuntime(platform: DesktopPlatform, homeDir: string, env: Record<string, string | undefined>, bridge?: BridgeSetupInput, vault?: ConnectionVault, agentRelease?: () => Promise<AgentRelease>): Promise<DesktopIntegrationRuntime>;
     createNodeManagedProcessPort(): ManagedProcessPort;
   }>;
 }
@@ -111,7 +113,8 @@ export class DesktopFeature {
     const { adapter, platform, env, homeDir } = this.desktopEnvironment();
     const module = await this.deps.runtimeLoader();
     const vault = { name: this.app.vault.getName(), path: adapter.getBasePath() };
-    const runtime = await module.createNodeDesktopRuntime(platform, homeDir, { APPDATA: env.APPDATA, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME }, this.claudeCodeBridgeInput(env), vault);
+    const runtime = await module.createNodeDesktopRuntime(platform, homeDir, { APPDATA: env.APPDATA, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME }, this.claudeCodeBridgeInput(env), vault, () =>
+      fetchAgentRelease((url) => requestUrl({ url, throw: false })));
     return new DesktopIntegrationCoordinator({
       runtime,
       providerReady: () => this.deps.router().anthropic.hasCredentials() || this.settings.chatBackend !== "claude",
@@ -169,17 +172,21 @@ export class DesktopFeature {
     };
   }
 
-  private confirmDesktopIntegration(target: "claude-code" | "claude-desktop" | CliHost, message: string): Promise<boolean> {
-    const title = target === "claude-code"
-      ? "Set up Claude Code?"
-      : target === "claude-desktop" ? "Connect Claude Desktop?" : `Connect ${CLI_HOST_LABELS[target]}?`;
+  private confirmDesktopIntegration(target: DesktopIntegrationConfirmationTarget, message: string): Promise<boolean> {
+    const installing = installerHosts().find((host) => target === `preview-${host.install.host}` || target === `install-${host.install.host}`);
+    const verb = target.startsWith("preview-") ? "Preview" : installing?.install.note ? "Stage" : "Install";
+    const title = installing
+      ? `${verb} obsidian-agent for ${installing.label}?`
+      : target === "claude-code"
+        ? "Set up Claude Code?"
+        : target === "claude-desktop" ? "Connect Claude Desktop?" : `Connect ${CLI_HOST_LABELS[target as CliHost]}?`;
     return new Promise((resolve) => {
       new ChoiceModal(this.app, {
         title,
         message,
         buttons: [
           { label: "Cancel", value: "cancel" as const },
-          { label: target === "claude-code" ? "Set up" : "Connect read-only", value: "confirm" as const, cta: true },
+          { label: installing ? verb : target === "claude-code" ? "Set up" : "Connect read-only", value: "confirm" as const, cta: true },
         ],
         fallback: "cancel" as const,
         onChoice: (choice) => resolve(choice === "confirm"),

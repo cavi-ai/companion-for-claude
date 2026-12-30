@@ -52,7 +52,7 @@ describe("semantic activity", () => {
     const activity = new ActivityStore();
     const controller = new SemanticController(makeDeps({
       activity: () => activity,
-      settings: () => ({ ...DEFAULT_SETTINGS, semanticEnabled: true, embeddingEngine: "ollama" }),
+      settings: () => ({ ...DEFAULT_SETTINGS, semanticEnabled: true, embeddingEngine: "ollama", embeddingModel: "installed-model" }),
     }));
     const completion = deferred<BuildResult>();
     const build = vi.fn(async ({ onDetailedProgress }: { onDetailedProgress: (progress: IndexBuildProgress) => void }) => {
@@ -93,6 +93,91 @@ describe("semantic activity", () => {
   });
   beforeEach(() => clearNotices());
 
+  it("says an embedding model must be chosen when an Ollama build has none", async () => {
+    const activity = new ActivityStore();
+    const embed = vi.fn();
+    const ctrl = new SemanticController(makeDeps({
+      settings: () => ({ ...DEFAULT_SETTINGS, semanticEnabled: true, embeddingEngine: "ollama", embeddingModel: "" }),
+      activity: () => activity,
+      router: () => ({ ollama: { hasCredentials: () => true, embed } }) as never,
+    }));
+    expect(await ctrl.semanticSearch("query", 3)).toEqual([]);
+    await ctrl.rebuildSemanticIndex();
+    expect(activity.snapshot().records[0]).toMatchObject({
+      state: "needs-attention",
+      details: [{ message: expect.stringMatching(/^Choose an Ollama embedding model/) }],
+      recovery: [{ id: "embedding-settings" }, { id: "use-builtin-embeddings" }],
+    });
+    expect(ctrl.buildProgress()?.state).toBe("failed");
+    expect(ctrl.indexerHealth().embeddingHealth).toBe("Choose an embedding model");
+    expect(embed).not.toHaveBeenCalled();
+    activity.dispose();
+  });
+
+  it("sends nothing to a custom endpoint until an embedding model is chosen, and says one must be", async () => {
+    vi.useFakeTimers();
+    try {
+      const activity = new ActivityStore();
+      const embed = vi.fn(async (_model: string, input: string[]) => input.map(() => [1, 0]));
+      const note = { path: "Note.md", stat: { mtime: 1, size: 20 } };
+      const notice = vi.fn();
+      const settings = { ...DEFAULT_SETTINGS, semanticEnabled: true, embeddingEngine: "custom" as const, openaiCompatHost: "http://127.0.0.1:9", openaiCompatEmbeddingModel: " " };
+      const base = makeDeps();
+      const ctrl = new SemanticController({
+        ...base,
+        settings: () => settings,
+        activity: () => activity,
+        notice,
+        router: () => ({ openaiCompat: { embed }, localAvailable: async () => true }) as never,
+        vault: { ...base.vault, getMarkdownFiles: () => [note], getAbstractFileByPath: () => note, cachedRead: async () => "A note about tides." } as never,
+      });
+      await ctrl.catchUpIndex();
+      ctrl.queueReindex(note.path);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await ctrl.semanticSearch("query", 3)).toEqual([]);
+      expect(await ctrl.relatedNotes(note.path, 3)).toEqual([]);
+      expect(await ctrl.relatedForTools(note.path, 3)).toEqual([]);
+      await ctrl.rebuildSemanticIndex();
+      expect(embed).not.toHaveBeenCalled();
+      expect(activity.snapshot().records).toMatchObject([{
+        state: "needs-attention",
+        details: [{ message: expect.stringMatching(/^Choose an endpoint embedding model/) }],
+        recovery: [{ id: "embedding-settings" }, { id: "use-builtin-embeddings" }],
+      }]);
+      expect(ctrl.buildProgress()?.state).toBe("failed");
+      expect(ctrl.indexerHealth().embeddingHealth).toBe("Choose an embedding model");
+      await ctrl.showSemanticIndexStatus();
+      expect(notice.mock.calls.at(-1)?.[0]).toMatch(/^Choose an embedding model/);
+
+      settings.openaiCompatEmbeddingModel = "served-embed";
+      await ctrl.rebuildSemanticIndex();
+      expect(embed).toHaveBeenCalledWith("served-embed", expect.any(Array));
+      ctrl.destroy();
+      activity.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["custom", true, false, "Custom endpoint model list request succeeded"],
+    ["custom", false, true, "Custom endpoint model list request failed"],
+    ["ollama", false, true, "Ollama reachable"],
+    ["ollama", true, false, "Ollama unreachable — searches fall back to keyword"],
+  ] as const)("reports the %s engine's own check in the index status (custom model list request succeeded: %s, Ollama reachable: %s)", async (embeddingEngine, customModelsOk, ollamaUp, expected) => {
+    const notice = vi.fn();
+    const server = (ok: boolean) => ({ hasCredentials: () => true, test: async () => ({ ok, detail: "" }) });
+    const ctrl = new SemanticController(makeDeps({
+      settings: () => ({ ...DEFAULT_SETTINGS, semanticEnabled: true, embeddingEngine, embeddingModel: "embed", openaiCompatEmbeddingModel: "embed" }),
+      notice,
+      router: () => ({ ollama: server(ollamaUp), openaiCompat: server(customModelsOk), localAvailable: async () => true }) as never,
+    }));
+    await ctrl.showSemanticIndexStatus();
+    expect(notice).toHaveBeenCalledOnce();
+    expect(String(notice.mock.calls[0]?.[0]).split(" · ").at(-1)).toBe(expected);
+    ctrl.destroy();
+  });
+
   it("clears obsolete index failures after a successful rebuild with a different model", async () => {
     const activity = new ActivityStore();
     activity.start({ id: "semantic-index:builtin:old", kind: "semantic-index", title: "Building semantic index" });
@@ -124,7 +209,7 @@ describe("semantic activity", () => {
       return completion.promise;
     });
     const deps = makeDeps({
-      settings: () => ({ ...DEFAULT_SETTINGS, semanticEnabled: true, embeddingEngine: "ollama" } as ReturnType<SemanticControllerDeps["settings"]>),
+      settings: () => ({ ...DEFAULT_SETTINGS, semanticEnabled: true, embeddingEngine: "ollama", embeddingModel: "installed-model" } as ReturnType<SemanticControllerDeps["settings"]>),
       router: () => ({ ollama: { hasCredentials: () => true }, localAvailable: async () => true }) as never,
       activity: () => ({
         start: vi.fn((opts: Record<string, unknown>) => { activityRecords.push({ ...opts, state: "running", completed: 0 }); return opts.id; }),

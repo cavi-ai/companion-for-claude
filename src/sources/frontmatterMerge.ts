@@ -1,8 +1,10 @@
 import { App, TFile } from "obsidian";
 import { normalizeTags, type FrontmatterData } from "../indexing/frontmatter";
-import { assertBodyPreserved } from "./enrichmentQuality";
+import { assertBodyPreserved, containsSecretBearingContent, EnrichmentQualityError } from "./enrichmentQuality";
+import { authorNames } from "./author";
 import { prepareSourceMarkdown, renderSourceMarkdown } from "./sourceMarkdown";
 import { clipNeedsPage, sourceUrlFromProperties } from "./detect";
+import { isResearchType } from "../research/types";
 
 export type MergedFrontmatterValidator = (frontmatter: Readonly<Record<string, unknown>>, current: string) => void;
 
@@ -29,6 +31,21 @@ export function sourceProperties(content: string): Record<string, unknown> {
   return prepareSourceMarkdown(content).properties;
 }
 
+/** Keep valid properties (including lists of wikilinks) in their original form. */
+export function clipBylineRepairs(properties: Record<string, unknown>, video: boolean): Record<string, string | string[]> {
+  const repairs: Record<string, string | string[]> = {};
+  for (const key of video ? ["author", "authors", "channel"] : ["author", "authors"]) {
+    const raw = properties[key];
+    if (raw == null) continue;
+    if (containsSecretBearingContent(raw)) throw new EnrichmentQualityError([`fields.${key}: contains secret-bearing content`]);
+    const names = authorNames(raw);
+    if (typeof raw === "string" && names.length) continue;
+    if (Array.isArray(raw) && raw.length === names.length && raw.every((item) => typeof item === "string")) continue;
+    repairs[key] = key === "authors" ? names : names.join(", ");
+  }
+  return repairs;
+}
+
 /**
  * Pure merge of source-owned keys. Live values win; system enrichment markers
  * deliberately refresh. The body is preserved, except that `fillBody` fills a
@@ -43,6 +60,15 @@ export function mergeSourceMarkdown(
 ): string {
   const prepared = prepareSourceMarkdown(content);
   const { properties: frontmatter, body, eol } = prepared;
+  if (fm.source_enriched === true && (isResearchType(frontmatter.type) || frontmatter.type === "triage")) {
+    throw new EnrichmentQualityError(["Research records cannot be enriched as clippings."]);
+  }
+  if (fm.source_enriched === true && typeof fm.author === "string") {
+    for (const [key, value] of Object.entries(clipBylineRepairs(frontmatter, fm.type === "video"))) {
+      frontmatter[key] = value;
+      prepared.document.set(key, value);
+    }
+  }
   for (const [key, value] of Object.entries(fm)) {
     if (value === undefined) continue;
     if (key === "tags") {

@@ -47,7 +47,7 @@ export function settingsSections(definitions: SettingDefinitionItem[]): Settings
       const groups: Array<[string, string, string[]]> = [
         ["permissions", "Note permissions", ["agentModeEnabled", "agentAllowWrites"]],
         ["editing", "Editing & review", ["inlineDiffEnabled", "selectionActionEnabled"]],
-        ["agent", "Agent behavior", ["standingOrdersEnabled", "notifyOnTurnComplete", "agentMaxIterations", "agentAutoContinue"]],
+        ["agent", "Agent behavior", ["standingOrdersEnabled", "notifyOnTurnComplete", "agentMaxIterations", "agentAutoContinue", "agentProgressNotes"]],
       ];
       const assigned = new Set(groups.flatMap(([, , keys]) => keys));
       for (const [id, title, keys] of groups) {

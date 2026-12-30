@@ -7,6 +7,7 @@ import type { McpToolDef } from "../mcp/protocol";
 import { parseProposedEdits, planEdits, type ProposedEdit } from "../edit/diff";
 import type { AgentTurnResult } from "../agent/loop";
 import type { AnthropicToolDef, ToolUseBlock } from "../providers/types";
+import { RefusalError } from "../providers/refusal";
 import type { StandingOrder } from "./order";
 
 export type OrderTrigger = { kind: "schedule" } | { kind: "note"; path: string; content: string };
@@ -56,6 +57,7 @@ export async function runOrder(order: StandingOrder, trigger: OrderTrigger, now:
   const request: OrderTurnRequest = { prompt: buildOrderPrompt(order, trigger, now), tools, run, ...(order.model ? { model: order.model } : {}) };
   try {
     const turn = await deps.runTurn(request, proposeEdit);
+    if (turn.refusal) return { text: "", proposals, error: new RefusalError(turn.refusal) };
     return { text: turn.text, proposals, ...(turn.error ? { error: turn.error } : {}) };
   } catch (error) {
     return { text: "", proposals, error: error instanceof Error ? error : new Error(String(error)) };

@@ -46,7 +46,6 @@ describe("research outline renderers", () => {
   it("emits clean v2 sections with a heading that keeps markdown characters", () => {
     const special = { ...snapshot, claims: snapshot.claims.map((claim) => ({ ...claim, title: "C# vs. F#" })) } as typeof snapshot;
     const markdown = renderEvidenceOutline(special, ["Research/P/Claims/C.md"]);
-    expect(markdown).not.toContain("cavi:draft-section");
     expect(markdown).toContain("## C# vs. F#\n\n");
     const parsed = parseDraftSections(markdown);
     expect(parsed.format).toBe("v2");

@@ -1,16 +1,22 @@
 import { App, TFile, normalizePath } from "obsidian";
 import type { FieldType, FieldValue, RawCapture, SourceRecord, SourceType, SourceTypeSchema } from "./types";
 import { clipNeedsPage, detectType, parseClipUrl } from "./detect";
+import { isResearchType } from "../research/types";
 import { getSchema, type SchemaOverrides } from "./registry";
 import { parseCsvMeta } from "./csvMeta";
 import { extractFields, type ExtractCompletionOpts } from "./extract";
 import { sanitize } from "../memory/sanitize";
+import { clampSummary } from "../text";
 import { sourceFrontmatter, buildSidecarNote } from "./sourceNote";
-import { applySourceFrontmatter, mergeSourceMarkdown, sourceProperties } from "./frontmatterMerge";
+import { applySourceFrontmatter, clipBylineRepairs, mergeSourceMarkdown, sourceProperties } from "./frontmatterMerge";
+import { authorText, postAuthor, UNKNOWN_AUTHOR } from "./author";
 import { sanitizeFileName } from "../artifacts/parse";
 import { validateEnrichment, validateMergedSourceProvenance } from "./enrichmentQuality";
 import { prepareSourceMarkdown } from "./sourceMarkdown";
 import type { WebCapture, WebCaptureResult } from "../research/webCapture";
+import { analyzeVideo, CHAPTER_MAP_SCHEMA, videoFields } from "../living/chapterMap";
+import { parseTranscript, transcriptLines, youtubeId, type Transcript } from "../living/transcript";
+import { fnv1aFingerprint, stableSerialize } from "../hashing";
 
 export interface EnrichDeps {
   app: App;
@@ -22,8 +28,12 @@ export interface EnrichDeps {
   now: () => string;
   /** Last-moment lifecycle gate: a completed model result may outlive the plugin. */
   assertActive?: () => void;
+  /** Batch checks on the prepared inputs and on the note inside the atomic write. */
+  inspectInputs?: (hash: string) => void;
+  assertOriginal?: (current: string) => void;
   /** Reads the source page when the shared note contains no article text. */
   captureWeb?: WebCapture | undefined;
+  fetchTranscript?: ((url: string) => Promise<Transcript | null>) | undefined;
 }
 
 export interface EnrichResult {
@@ -32,6 +42,7 @@ export interface EnrichResult {
   record: SourceRecord;
   /** Missing post text was read from the source page and filled into the clip. */
   readFromPage: boolean;
+  captionsUnavailable?: boolean;
 }
 
 /** The source page of an empty clip could not be fetched; the note is left untouched for a retry. */
@@ -59,6 +70,36 @@ async function readClipPage(deps: EnrichDeps, capture: Extract<RawCapture, { kin
     const reason = e instanceof Error ? e.message : String(e);
     throw new ClipPageError(`This clip has no article text and its page at ${host} could not be read (${reason}). Retry from the Source Inbox, or paste the page's text into the note.`);
   }
+}
+
+async function fetchCaptions(deps: EnrichDeps, url: string): Promise<Transcript | null> {
+  deps.assertActive?.();
+  try {
+    return await deps.fetchTranscript?.(url) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function enrichVideo(deps: EnrichDeps, transcript: Transcript, title: string) {
+  const opts: ExtractCompletionOpts = { maxTokens: 3000, responseSchema: CHAPTER_MAP_SCHEMA, disableThinking: true };
+  const map = await analyzeVideo({ title, transcript }, async (system, prompt, parse) => {
+    const parseSummary = (raw: string) => {
+      const result = parse(raw);
+      if (!result.summary) throw new Error("Add a summary of what the video covers");
+      return result;
+    };
+    deps.assertActive?.();
+    const first = await deps.complete(system, prompt, opts);
+    try {
+      return parseSummary(first);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "Invalid response";
+      deps.assertActive?.();
+      return parseSummary(await deps.complete(system, `${prompt}\n\nCorrect the previous response: ${reason}.`, opts));
+    }
+  });
+  return videoFields(map);
 }
 
 function csvPreview(text: string): string {
@@ -155,12 +196,33 @@ export function prefilledFields(schema: SourceTypeSchema, frontmatter: Record<st
 
 /** Run a capture through the pipeline and write the typed result. */
 export async function enrichCapture(deps: EnrichDeps, capture: RawCapture): Promise<EnrichResult> {
-  if (capture.kind === "markdown") capture = { ...capture, content: prepareSourceMarkdown(capture.content).content };
+  const prepared = capture.kind === "markdown" ? prepareSourceMarkdown(capture.content) : undefined;
+  if (isResearchType(prepared?.properties.type)) throw new Error("Research records cannot be enriched as clippings.");
+  if (prepared) capture = { ...capture, content: prepared.content };
   const type = detectType(capture);
   const schema = getSchema(type, deps.overrides);
 
   const derived: Record<string, FieldValue> = {};
-  const page = capture.kind === "markdown" ? await readClipPage(deps, capture) : undefined;
+  const noteUrl = prepared && parseClipUrl(prepared);
+  const url = capture.kind === "markdown" ? capture.url ?? noteUrl : undefined;
+  const videoUrl = type === "video" && url && youtubeId(url) ? url : undefined;
+  if (videoUrl) validateMergedSourceProvenance({ url: videoUrl });
+  const noteTranscript = videoUrl && prepared ? parseTranscript(prepared.body) : null;
+  const transcript = noteTranscript ?? (videoUrl ? await fetchCaptions(deps, videoUrl) : null);
+  const captionsUnavailable = videoUrl !== undefined && transcript === null;
+  const properties = prepared?.properties ?? {};
+  const hasAuthor = prepared && schema.fields.some((f) => f.key === "author" && f.type === "string");
+  if (hasAuthor) Object.assign(properties, clipBylineRepairs(properties, type === "video"));
+  const prefilled = prefilledFields(schema, properties);
+  const byline = authorText(properties.author) ?? authorText(properties.authors) ?? authorText(properties.byline);
+  if (type === "video" && byline) prefilled.channel ??= byline;
+  const needsPageMetadata = !prefilled.title || !prefilled.channel;
+  const page = capture.kind === "markdown" && (!transcript || needsPageMetadata)
+    ? await readClipPage(deps, capture).catch((error: unknown) => {
+        if (error instanceof ClipPageError && (transcript || (captionsUnavailable && !needsPageMetadata))) return undefined;
+        throw error;
+      })
+    : undefined;
   const pageBody = page?.markdown;
   let content = pageBody ? `${capture.content.trimEnd()}\n\n${pageBody}` : capture.content;
   if (capture.kind === "datafile" && capture.ext === "csv") {
@@ -174,11 +236,28 @@ export async function enrichCapture(deps: EnrichDeps, capture: RawCapture): Prom
 
   // Values the clipper already stamped (title/author/site/published/…) are
   // trusted as-is: the model is only asked for what the page couldn't say.
-  const prefilled = capture.kind === "markdown" ? prefilledFields(schema, sourceProperties(capture.content)) : {};
   if (!prefilled.title && page?.title) Object.assign(prefilled, prefilledFields(schema, { title: page.title }));
+  const account = postAuthor(url, prefilled.title, pageBody ?? prepared?.body);
+  if (type === "article" && account) prefilled.site ??= "X";
+  const author = byline ?? authorText(prefilled.channel) ?? account ?? authorText(page?.author);
+  if (hasAuthor && author) prefilled.author = author;
+  if (type === "video" && author) prefilled.channel ??= author;
+  deps.inspectInputs?.(fnv1aFingerprint(stableSerialize({ schema, content, pageBody, transcript, prefilled, derived })));
+  if (transcript) {
+    const title = typeof prefilled.title === "string" ? prefilled.title : capture.basename;
+    const video = await enrichVideo(deps, transcript, title);
+    Object.assign(derived, video);
+    prefilled.summary ??= clampSummary(video.transcript_summary);
+    if (!pageBody && !noteTranscript && needsPageMetadata) {
+      content = `${content.trimEnd()}\n\nTranscript excerpt:\n${transcriptLines(transcript, 2000)}`;
+    }
+  }
+  deps.assertActive?.();
   const { fields } = await extractFields(schema, content, derived, { complete: deps.complete }, 2, prefilled);
+  if (hasAuthor) {
+    fields.author ??= authorText(fields.channel) ?? authorText(fields.authors) ?? UNKNOWN_AUTHOR;
+  }
   const safeFields = sanitizeFields(fields);
-  const url = capture.kind === "markdown" ? capture.url ?? parseClipUrl(capture.content) : undefined;
 
   const record: SourceRecord = {
     type,
@@ -203,18 +282,24 @@ export async function enrichCapture(deps: EnrichDeps, capture: RawCapture): Prom
       sourceFrontmatter(record, deps.baseTags, deps.resolveTags),
       (frontmatter, current) => {
         deps.assertActive?.();
-        if (pageBody !== undefined && parseClipUrl(current) !== parseClipUrl(capture.content)) {
+        deps.assertOriginal?.(current);
+        const provenance = validateMergedSourceProvenance(frontmatter);
+        const live = prepareSourceMarkdown(current);
+        // Check the pre-merge note, including a changed url masked by source.
+        if (parseClipUrl(live) !== noteUrl || live.properties.url !== properties.url || live.properties.source !== properties.source) {
           throw new ClipPageError("This clip's source URL changed while enrichment was running. No changes were saved. Retry from the Source Inbox.");
         }
+        if (videoUrl && JSON.stringify(parseTranscript(live.body)) !== JSON.stringify(noteTranscript)) {
+          throw new ClipPageError("This clip's transcript changed while enrichment was running. No changes were saved. Retry from the Source Inbox.");
+        }
         const context = { captureBasename: capture.basename };
-        const provenance = validateMergedSourceProvenance(frontmatter);
         validateEnrichment(
           mergedSourceRecord(frontmatter, schema, provenance.url, provenance.assetPath),
           schema,
           context,
         );
-        // Web Clipper notes may retain their URL under the supported legacy
-        // `source` alias even when canonical `url` is also present.
+        // Web Clipper writes the clip URL to `source`; validate it even when
+        // `url` is also present.
         if (provenance.source !== undefined && provenance.source !== provenance.url) {
           validateEnrichment(
             mergedSourceRecord(frontmatter, schema, provenance.source, provenance.assetPath),
@@ -225,7 +310,7 @@ export async function enrichCapture(deps: EnrichDeps, capture: RawCapture): Prom
       },
       pageBody,
     );
-    return { file, type, record, readFromPage: pageBody !== undefined };
+    return { file, type, record, readFromPage: pageBody !== undefined, ...(captionsUnavailable ? { captionsUnavailable } : {}) };
   }
   const dir = capture.path.includes("/") ? capture.path.slice(0, capture.path.lastIndexOf("/")) : "";
   const fm = sourceFrontmatter(record, deps.baseTags, deps.resolveTags);
@@ -234,7 +319,7 @@ export async function enrichCapture(deps: EnrichDeps, capture: RawCapture): Prom
     const properties = sourceProperties(content);
     return properties.source_enriched === true && properties.asset === capture.path;
   };
-  // Find legacy sidecars in the source folder too: the model title may change,
+  // Look for the sidecar in the source folder too: the model title may change,
   // and a newly written sidecar may not have reached the metadata cache yet.
   const candidates = deps.app.vault.getMarkdownFiles().filter((file) =>
     (file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : "") === dir

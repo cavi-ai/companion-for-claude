@@ -129,6 +129,13 @@ describe("webToolImpls", () => {
 });
 
 describe("enrichImportedResearchSource", () => {
+  it("reports a skip without claiming enrichment", async () => {
+    const { host, enrichResearchSource, getAbstractFileByPath } = rig();
+    getAbstractFileByPath.mockReturnValue(new TFile("Sources/a.md", "abc", 0));
+    enrichResearchSource.mockResolvedValue({ status: "skipped", reason: "No consent" });
+    await expect(enrichImportedResearchSource(host, "Sources/a.md")).resolves.toBe(false);
+  });
+
   it("ignores paths that are not files", async () => {
     const { host, enrichResearchSource, getAbstractFileByPath } = rig();
     getAbstractFileByPath.mockReturnValue(null);

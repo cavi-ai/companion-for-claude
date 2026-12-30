@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { replyContextSection } from "../../src/artifacts/replyContext";
 
 describe("saved reply context", () => {
-  it("does not invent context for legacy replies or empty snapshots", () => {
+  it("does not invent context for replies without a snapshot or empty snapshots", () => {
     expect(replyContextSection(undefined, "Claude/Chats")).toBe("");
     expect(replyContextSection([], "Claude/Chats")).toBe("");
   });

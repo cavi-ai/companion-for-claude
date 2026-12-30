@@ -1,9 +1,12 @@
 import type { ActivityRecoveryAction } from "../activity/store";
 import { classifyEndpoint, sanitizeEndpointForDisplay } from "../providers/endpointPolicy";
 
+export const NO_EMBEDDING_MODEL = "No embedding model selected. Choose one in Companion settings.";
+
 export type EmbeddingFailureCategory =
   | "builtin-model-missing"
   | "input-too-large"
+  | "model-not-chosen"
   | "ollama-unreachable"
   | "model-missing"
   | "custom-endpoint-unreachable"
@@ -51,6 +54,17 @@ export function classifyEmbeddingFailure(error: unknown, context: EmbeddingFailu
       actions: [
         action("download-builtin", "Download built-in model", "download"),
         action("embedding-settings", "Open embedding settings", "settings"),
+      ],
+    };
+  }
+  if (technicalDetails === NO_EMBEDDING_MODEL) {
+    return {
+      category: "model-not-chosen",
+      message: `Choose ${context.engine === "ollama" ? "an Ollama" : "an endpoint"} embedding model in embedding settings, then rebuild the index.`,
+      technicalDetails,
+      actions: [
+        action("embedding-settings", "Open embedding settings", "settings"),
+        action("use-builtin-embeddings", "Use built-in embeddings", "degrade"),
       ],
     };
   }

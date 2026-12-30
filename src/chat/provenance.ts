@@ -6,7 +6,7 @@ export const CITATION_FORM =
   "an Obsidian wikilink using the full vault-relative path shown in the source, including its folders and .md extension: " +
   "[[Folder/Note Name.md]], or [[Folder/Note Name.md#Heading]] when it comes from one section; do not shorten the path to a shared file name";
 
-/** Qualified paths identify a file exactly; legacy short names must have one match. */
+/** Qualified paths identify a file exactly; short names must have one match. */
 export function resolveCitationPath(linkpath: string, paths: readonly string[]): { path: string | null; ambiguous: boolean } {
   const key = (path: string) => path.replace(/^\/+/, "").replace(/\.md$/i, "").toLowerCase();
   const wanted = key(linkpath);

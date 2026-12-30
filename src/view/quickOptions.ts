@@ -30,7 +30,7 @@ export interface QuickOptionDefinition {
 export interface QuickOptionsState {
   isMobile?: boolean;
   needsConnection?: boolean;
-  chatBackend: "claude" | "local" | "auto" | "custom" | "device" | "claude-cli" | "codex-cli" | "opencode-cli" | "agy-cli";
+  chatBackend: "claude" | "local" | "auto" | "custom" | "device" | "claude-cli" | "codex-cli" | "opencode-cli" | "agy-cli" | "acp-cli";
   chatModel: string;
   agentModeEnabled: boolean;
   vaultContextEnabled: boolean;

@@ -6,7 +6,7 @@ import { builtinModelById } from "./transformers/model";
 import { clearCachedModel, hasCachedModel } from "./transformers/cache";
 import { TransformersEmbedder, type WorkerLike } from "./transformers/embedder";
 import { createEmbedWorker } from "./transformers/workerSource";
-import { classifyEmbeddingFailure, type EmbeddingRecovery } from "./recovery";
+import { classifyEmbeddingFailure, NO_EMBEDDING_MODEL, type EmbeddingRecovery } from "./recovery";
 import type { PluginSettings } from "../types";
 import type { ProviderRouter } from "../providers/router";
 import type { ActivityStore } from "../activity/store";
@@ -126,9 +126,16 @@ export class SemanticController {
     return null;
   }
 
+  /** The Ollama and custom engines have no model of their own: nothing is embedded until one is chosen. */
+  private awaitsEmbeddingModel(): boolean {
+    const s = this.deps.settings();
+    if (s.embeddingEngine === "builtin") return false;
+    return !(s.embeddingEngine === "ollama" ? s.embeddingModel : s.openaiCompatEmbeddingModel).trim();
+  }
+
   indexer(): SemanticIndexer | null {
     const s = this.deps.settings();
-    if (!s.semanticEnabled || this.destroyed) return null;
+    if (!s.semanticEnabled || this.destroyed || this.awaitsEmbeddingModel()) return null;
     const model = embedderId(s.embeddingEngine, s.embeddingModel, s.builtinEmbeddingModel, s.openaiCompatEmbeddingModel);
     if (this._indexer && this.indexerModel === model) return this._indexer;
 
@@ -394,18 +401,18 @@ export class SemanticController {
       });
       return;
     }
-    if (s.embeddingEngine === "ollama") {
-      if (!this.deps.router().ollama.hasCredentials()) {
-        const recovery = this.embeddingRecovery(new Error("Ollama connection unavailable"));
-        activity.fail(activityId, {
-          failed: 1,
-          technicalDetails: recovery.technicalDetails,
-          recovery: recovery.actions,
-          details: [{ label: "Ollama", message: recovery.message, state: "error" }],
-        });
-        return;
-      }
-    } else if (!(await this.canEmbedWithoutDownload())) {
+    const connected = s.embeddingEngine !== "ollama" || this.deps.router().ollama.hasCredentials();
+    if (!connected || this.awaitsEmbeddingModel()) {
+      const recovery = this.embeddingRecovery(new Error(connected ? NO_EMBEDDING_MODEL : "Ollama connection unavailable"));
+      activity.fail(activityId, {
+        failed: 1,
+        technicalDetails: recovery.technicalDetails,
+        recovery: recovery.actions,
+        details: [{ label: s.embeddingEngine === "ollama" ? "Ollama" : "Custom endpoint", message: recovery.message, state: "error" }],
+      });
+      return;
+    }
+    if (s.embeddingEngine !== "ollama" && !(await this.canEmbedWithoutDownload())) {
       const recovery = this.embeddingRecovery(new Error("Built-in embedding model not downloaded"));
       activity.fail(activityId, {
         failed: 1,
@@ -483,6 +490,10 @@ export class SemanticController {
       this.deps.notice("Semantic search is off — turn it on in Companion settings to index your vault.", 7000);
       return;
     }
+    if (this.awaitsEmbeddingModel()) {
+      this.deps.notice("Choose an embedding model in Companion settings to index your vault.", 7000);
+      return;
+    }
     const ix = this.indexer();
     if (!ix) {
       this.deps.notice("Semantic index is unavailable.", 6000);
@@ -496,9 +507,16 @@ export class SemanticController {
         const backend = this.builtinEmbedder().backend();
         reach = backend ? `model ready (${backend === "webgpu" ? "WebGPU" : "WASM"})` : "model not downloaded — download it in settings";
       } else {
-        const [st, localOk] = await Promise.all([ix.stats(), this.deps.router().localAvailable()]);
+        const { ollama, openaiCompat } = this.deps.router();
+        const isCustom = s.embeddingEngine === "custom";
+        const server = isCustom ? openaiCompat : ollama;
+        const [st, { ok }] = await Promise.all([ix.stats(), server.test()]);
         stats = st;
-        reach = localOk ? "Ollama reachable" : "Ollama unreachable — searches fall back to keyword";
+        if (isCustom) {
+          reach = ok ? "Custom endpoint model list request succeeded" : "Custom endpoint model list request failed";
+        } else {
+          reach = ok ? "Ollama reachable" : "Ollama unreachable — searches fall back to keyword";
+        }
       }
       this.deps.notice(`Semantic index · ${stats.notes} notes, ${stats.chunks} chunks · "${this.embeddingLabel()}" · ${reach}`, 9000);
     } catch (e) {
@@ -689,7 +707,7 @@ export class SemanticController {
   indexerHealth(): { embeddingHealth: string; indexHealth: string } {
     const s = this.deps.settings();
     return {
-      embeddingHealth: this.inferencePaused ? "Paused after failure — rebuild index" : !s.semanticEnabled ? "Disabled" : this.deps.isMobile && !this.mobileInferenceEnabled ? "Paused — start in embedding settings" : s.embeddingEngine === "builtin" ? this._builtinEmbedder?.backend() ?? "Model not loaded" : "Endpoint configured",
+      embeddingHealth: this.inferencePaused ? "Paused after failure — rebuild index" : !s.semanticEnabled ? "Disabled" : this.awaitsEmbeddingModel() ? "Choose an embedding model" : this.deps.isMobile && !this.mobileInferenceEnabled ? "Paused — start in embedding settings" : s.embeddingEngine === "builtin" ? this._builtinEmbedder?.backend() ?? "Model not loaded" : "Endpoint configured",
       indexHealth: this._indexer ? "Check index status for counts" : "Not loaded yet",
     };
   }

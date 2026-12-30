@@ -1,10 +1,9 @@
 // `pnpm run e2e:rig start|stop|status|reload` — the only sanctioned way to
 // launch, refresh, or tear down the e2e rig's single Obsidian instance.
 
-import { spawn } from "node:child_process";
 import { installPluginBuild } from "./seed.ts";
 import { connectRig, cyclePlugin } from "./pageOps.ts";
-import { ControlClient, DAEMON_PATH, PLUGIN_ROOT, liveState, readState, waitForHealth } from "./client.ts";
+import { ControlClient, PLUGIN_ROOT, liveState, readState, startRig } from "./client.ts";
 
 async function start(): Promise<void> {
   const live = await liveState();
@@ -13,17 +12,7 @@ async function start(): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  const child = spawn(process.execPath, [DAEMON_PATH], { cwd: PLUGIN_ROOT, detached: true, stdio: "ignore" });
-  child.unref();
-  const deadline = Date.now() + 60_000;
-  let state = await readState();
-  while (!state && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    state = await readState();
-  }
-  if (!state) throw new Error("rig did not write state.json within 60s");
-  await waitForHealth(state);
-  console.log(`rig started: obsidian pid ${state.obsidianPid}, control :${state.controlPort}, cdp :${state.cdpPort}`);
+  await startRig();
 }
 
 async function stop(): Promise<void> {

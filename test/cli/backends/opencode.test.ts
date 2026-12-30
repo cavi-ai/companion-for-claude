@@ -1,83 +1,130 @@
 import { describe, it, expect, vi } from "vitest";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { opencodeBackend, buildOpencodeArgv, opencodeEnv, parseOpencodeLine } from "../../../src/cli/backends/opencode";
 import { mcpConfigJson } from "../../../src/cli/argv";
+import { runCliCompletion } from "../../../src/cli/completion";
+import { CliSession, type CliChild } from "../../../src/cli/session";
 
 const input = {
-  model: "anthropic/claude-sonnet-5",
-  systemPromptFile: "/tmp/cc-prompt.md",
+  model: "provider-a/model-a",
+  systemPromptFile: "",
   mcpConfigJson: mcpConfigJson(51234, "tok"),
   allowedTools: [],
   maxTurns: 10,
-  cwd: "/tmp/vault",
+  cwd: "/v",
 };
 
+function fixtureText(name: string): string {
+  return readFileSync(join(__dirname, "../../fixtures/cli", name), "utf8");
+}
+
 function fixture(name: string): string[] {
-  return readFileSync(join(__dirname, "../../fixtures/cli", name), "utf8").trim().split("\n");
+  return fixtureText(name).trim().split("\n");
+}
+
+class Child extends EventEmitter {
+  stdout = new EventEmitter();
+  stderr = new EventEmitter();
+  written = "";
+  stdin = { write: (chunk: string, cb?: (err?: Error | null) => void) => { this.written += chunk; cb?.(); }, end: () => undefined };
+  kill(): boolean { return true; }
+  play(output: string, code: number): void {
+    this.stdout.emit("data", Buffer.from(output));
+    this.emit("exit", code);
+    this.emit("close", code);
+  }
 }
 
 describe("buildOpencodeArgv", () => {
-  it("runs `run --format json` scoped to --dir, --pure (no external plugins)", () => {
-    const argv = buildOpencodeArgv(input);
-    expect(argv.slice(0, 5)).toEqual(["run", "--format", "json", "--dir", "/tmp/vault"]);
-    expect(argv).toContain("--pure");
+  it("runs a private server and leaves the directory to the process and the prompt to stdin", () => {
+    expect(buildOpencodeArgv({ ...input, message: "--help me" })).toEqual(["run", "--format", "json", "--standalone", "--model", "provider-a/model-a"]);
+    expect(opencodeBackend.stdinPrompt?.({ ...input, message: "--help me", systemPromptText: "sys" })).toBe("sys\n\n--help me");
   });
 
-  it("passes -m only when a model is set, and --session instead of a fresh session id", () => {
-    expect(buildOpencodeArgv({ ...input, model: "" })).not.toContain("-m");
-    expect(buildOpencodeArgv(input).slice(-2)).toEqual(["-m", "anthropic/claude-sonnet-5"]);
-    const argv = buildOpencodeArgv({ ...input, resumeSessionId: "ses_1" });
-    expect(argv.slice(-2)).toEqual(["--session", "ses_1"]);
+  it("passes --model only when a model is set, and --session to continue one", () => {
+    expect(buildOpencodeArgv({ ...input, model: "" })).not.toContain("--model");
+    expect(buildOpencodeArgv({ ...input, resumeSessionId: "ses_1" }).slice(-2)).toEqual(["--session", "ses_1"]);
   });
 });
 
 describe("opencodeEnv", () => {
-  it("carries the vault MCP server as OPENCODE_CONFIG_CONTENT, matching the binary's own remote-server schema", () => {
-    const env = opencodeEnv(input);
-    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!)).toEqual({
-      mcp: { "obsidian-vault": { type: "remote", url: "http://127.0.0.1:51234/mcp", headers: { Authorization: "Bearer tok" } } },
+  it("adds the vault server with direct tools, allows its tools, and denies plugins that are not built in", () => {
+    expect(JSON.parse(opencodeEnv(input).OPENCODE_CONFIG_CONTENT!)).toEqual({
+      policies: [{ action: "plugin.use", resource: "*", effect: "deny" }],
+      mcp: { servers: { "obsidian-vault": { type: "remote", url: "http://127.0.0.1:51234/mcp", headers: { Authorization: "Bearer tok" }, oauth: false, codemode: false } } },
+      permissions: [{ action: "obsidian-vault_*", resource: "*", effect: "allow" }],
     });
   });
 });
 
-describe("parseOpencodeLine against the real opencode run --format json fixtures", () => {
-  it("maps a text part to text and a stop step_finish to a success result (opencode-basic.jsonl)", () => {
-    const events = fixture("opencode-basic.jsonl").flatMap(parseOpencodeLine);
-    expect(events).toContainEqual({ kind: "text", delta: "ok" });
-    expect(events).toContainEqual({ kind: "result", subtype: "success", text: "", sessionId: "ses_scrubbed", isError: false });
+describe("parseOpencodeLine", () => {
+  it("reads the session id from the first step and leaves the end of the turn to the process", () => {
+    expect(fixture("opencode-basic.jsonl").flatMap(parseOpencodeLine)).toEqual([
+      { kind: "init", sessionId: "ses_fixture", model: "", tools: [], mcp: [] },
+      { kind: "text", delta: "ok" },
+    ]);
   });
 
-  it("maps a completed tool_use part to toolUse+toolResult and ignores the mid-turn tool-calls step_finish (opencode-tool.jsonl)", () => {
-    const events = fixture("opencode-tool.jsonl").flatMap(parseOpencodeLine);
-    const use = events.find((e) => e.kind === "toolUse");
-    const result = events.find((e) => e.kind === "toolResult");
-    expect(use).toEqual({ kind: "toolUse", block: { type: "tool_use", id: "tool_scrubbed", name: "glob", input: { pattern: "*" } } });
-    expect(result?.kind).toBe("toolResult");
-    expect((result as { isError: boolean }).isError).toBe(false);
-    expect(events.filter((e) => e.kind === "result")).toHaveLength(1); // only the final stop, not the tool-calls checkpoint
+  it("pairs each tool call with its output or error and names vault tools as the bridge does", () => {
+    const events = fixture("opencode-tool.jsonl").flatMap(parseOpencodeLine).filter((e) => e.kind === "toolUse" || e.kind === "toolResult");
+    expect(events).toEqual([
+      { kind: "toolUse", block: { type: "tool_use", id: "call_1", name: "glob", input: { pattern: "*" } } },
+      { kind: "toolResult", id: "call_1", content: "note.txt", isError: false },
+      { kind: "toolUse", block: { type: "tool_use", id: "call_2", name: "mcp__obsidian-vault__note_read", input: { path: "Missing.md" } } },
+      { kind: "toolResult", id: "call_2", content: "Note not found: Missing.md", isError: true },
+    ]);
   });
 
-  it("returns [] on malformed JSON", () => {
+  it("reports a reply cut at the output limit and ignores lines that are not JSON", () => {
+    const cut = fixture("opencode-basic.jsonl").at(-1)!.replace('"reason":"stop"', '"reason":"length"');
+    expect(parseOpencodeLine(cut)).toEqual([expect.objectContaining({ kind: "result", subtype: "length", isError: true })]);
     expect(parseOpencodeLine("not json")).toEqual([]);
   });
 });
 
+describe("an OpenCode chat turn", () => {
+  const start = () => {
+    const child = new Child();
+    const notices: string[] = [];
+    const session = new CliSession({ backend: opencodeBackend, spawnTurn: () => child as unknown as CliChild, argvTemplate: input });
+    const turn = session.run({ model: "", system: "", maxTokens: 1, messages: [{ role: "user", content: "hello" }] }, { onText: () => undefined, onNotice: (n) => notices.push(n) });
+    return { child, notices, session, turn };
+  };
+
+  it("settles when the process ends, with the text, the trace and the session to continue", async () => {
+    const { child, session, turn } = start();
+    child.play(fixtureText("opencode-tool.jsonl"), 0);
+    const result = await turn;
+    expect(child.written).toBe("hello");
+    expect(result.error).toBeUndefined();
+    expect(result.text).toContain("note.txt");
+    expect(result.trace.map((t) => t.name)).toEqual(["glob", "mcp__obsidian-vault__note_read"]);
+    expect(session.sessionId()).toBe("ses_fixture");
+  });
+
+  it("reports an error that follows a finished step", async () => {
+    const { child, notices, turn } = start();
+    child.play(fixtureText("opencode-error.jsonl"), 1);
+    const result = await turn;
+    expect(result.error?.message).toBe("Invalid API key");
+    expect(result.text).toBe("partial");
+    expect(notices.join()).toContain("Rate limited");
+  });
+});
+
 describe("opencodeBackend.probe", () => {
-  it("uses the auth command and parses a credential-count summary", async () => {
-    const run = vi.fn(async () => ({ stdout: "└  4 credentials\n", code: 0 }));
-    expect(await opencodeBackend.probe(run)).toEqual({ loggedIn: true, method: "4 credentials" });
-    expect(run).toHaveBeenCalledWith(["auth", "list", "--standalone"]);
+  it("counts the connections of every integration", async () => {
+    const run = vi.fn(async () => ({ stdout: fixtureText("opencode-auth.json"), code: 0 }));
+    expect(await opencodeBackend.probe(run)).toEqual({ loggedIn: true, method: "3 credentials" });
+    expect(run).toHaveBeenLastCalledWith(["auth", "list", "--format", "json", "--standalone"]);
   });
 
-  it("detects stored and environment credentials in tabular auth output", async () => {
-    const stdout = "Provider                 Credential              Source\nProvider A               API key                 stored\nProvider B               PROVIDER_API_KEY        environment\n";
-    expect(await opencodeBackend.probe(async () => ({ stdout, code: 0 }))).toEqual({ loggedIn: true, method: "2 credentials" });
-  });
-
-  it("reports signed out with zero credentials or a non-zero exit", async () => {
-    expect((await opencodeBackend.probe(async () => ({ stdout: "0 credentials", code: 0 }))).loggedIn).toBe(false);
-    expect((await opencodeBackend.probe(async () => ({ stdout: "", code: 1 }))).loggedIn).toBe(false);
+  it("reports signed out with no connections, a failed command or unreadable output", async () => {
+    for (const result of [{ stdout: "[]\n", code: 0 }, { stdout: "", code: 1 }, { stdout: "No authenticated integrations\n", code: 0 }]) {
+      expect(await opencodeBackend.probe(async () => result)).toEqual({ loggedIn: false, method: "" });
+    }
   });
 });
 
@@ -89,10 +136,41 @@ describe("opencodeBackend metadata", () => {
   });
 });
 
-describe("opencode completion argv", () => {
-  it("folds the system prompt into the trailing prompt with no MCP config", () => {
-    const argv = opencodeBackend.buildCompletionArgv({ model: "m", cwd: "/v", message: "hi", systemPromptText: "sys" });
-    expect(argv).toEqual(["run", "--format", "json", "--dir", "/v", "--pure", "-m", "m", "sys\n\nhi"]);
-    expect(argv.join(" ")).not.toContain("mcp");
+describe("an OpenCode completion", () => {
+  it("includes text and structured errors received after exit", async () => {
+    const start = (child: Child) => runCliCompletion(
+      { backend: opencodeBackend, spawn: () => child as unknown as CliChild },
+      { model: "p/m", system: "sys", maxTokens: 1, messages: [{ role: "user", content: "hi" }] },
+      "/v",
+    );
+    const success = new Child();
+    const reply = start(success);
+    success.stdout.emit("data", Buffer.from('{"type":"text","part":{"text":"first"}}\n'));
+    success.emit("exit", 0);
+    success.stdout.emit("data", Buffer.from('{"type":"text","part":{"text":" last"}}'));
+    success.emit("close", 0);
+
+    const failed = new Child();
+    const error = expect(start(failed)).rejects.toThrow("provider failed");
+    failed.emit("exit", 1);
+    failed.stdout.emit("data", Buffer.from('{"type":"error","error":{"message":"provider failed"}}\n'));
+    failed.emit("close", 1);
+    await Promise.all([expect(reply).resolves.toBe("first last"), error]);
+  });
+
+  it("runs an archived session without the vault server and sends the prompt on stdin", async () => {
+    const child = new Child();
+    const calls: { argv: string[]; env?: Record<string, string> }[] = [];
+    const reply = runCliCompletion(
+      { backend: opencodeBackend, spawn: (argv, env) => { calls.push({ argv, ...(env ? { env } : {}) }); return child as unknown as CliChild; } },
+      { model: "p/m", system: "sys", maxTokens: 1, messages: [{ role: "user", content: "hi" }] },
+      "/v",
+    );
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    child.play(fixtureText("opencode-basic.jsonl"), 0);
+    expect(await reply).toBe("ok");
+    expect(calls[0]!.argv).toEqual(["run", "--format", "json", "--standalone", "--model", "p/m", "--archived", "--title", "Companion utility request"]);
+    expect(JSON.parse(calls[0]!.env!.OPENCODE_CONFIG_CONTENT!)).toEqual({ policies: [{ action: "plugin.use", resource: "*", effect: "deny" }] });
+    expect(child.written).toBe("sys\n\nhi");
   });
 });

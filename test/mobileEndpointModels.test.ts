@@ -7,6 +7,7 @@ const base = {
   openaiCompatHost: "http://127.0.0.1:1234",
   openaiCompatModel: "",
   openaiCompatModels: [] as string[],
+  claudeModels: [],
 };
 
 const endpoints = (input: Parameters<typeof mobileModelChoices>[0]): string[] =>

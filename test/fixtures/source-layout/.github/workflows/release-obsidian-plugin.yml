@@ -20,9 +20,12 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Tagging the monorepo needs write; the GITHUB_TOKEN push can't re-trigger this workflow.
     permissions:
+      actions: read
       contents: write
+      pull-requests: read
     steps:
       - name: Checkout monorepo
         uses: actions/checkout@v7
@@ -31,66 +34,101 @@ jobs:
 
       - name: Require the pinned Obsidian Agent registry
         run: |
-          if [ ! -f claude-plugin/capabilities.json ]; then
+          if [ ! -f agent-plugin/capabilities.json ]; then
             echo "::error::The pinned Obsidian Agent registry is required for release verification."
             exit 1
           fi
 
-      # `skip` covers the mirror side only. An already-published community-store
-      # release is a backfill, not a re-cut, so the run continues and finishes
-      # the CAVI artifact and its dispatch — both are idempotent.
+      # Backfills must build the exact commit that supplied the original release.
       - name: Resolve release state
         id: state
         env:
           GH_TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          VERSION="$(node -p "require('./obsidian-plugin/manifest.json').version")"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TRIGGER="${{ github.event.inputs.version }}"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            TRIGGER="${INPUT_VERSION:?Missing release version}"
           else
             TRIGGER="${GITHUB_REF_NAME#obsidian-v}"
           fi
+          node obsidian-plugin/tools/verifyVersion.mjs "$TRIGGER"
+          TAG_STATE="$(node obsidian-plugin/tools/verify-release-tag.mjs "$TRIGGER" --allow-new)"
+          MIRROR=cavi-ai/companion-for-claude
+          # The by-tag API only returns published releases.
+          if RESPONSE="$(gh api --include "repos/$MIRROR/releases/tags/$TRIGGER" 2>/dev/null)"; then
+            MIRROR_STATE=published
+          elif [[ ${RESPONSE%%$'\n'*} == HTTP/*" 404 "* ]]; then
+            TAG_EXISTS="$(gh api "repos/$MIRROR/git/matching-refs/tags/$TRIGGER" |
+              jq -er --arg ref "refs/tags/$TRIGGER" 'any(.[]; .ref == $ref) | tostring')"
+            MIRROR_STATE=new
+            if [ "$TAG_EXISTS" = true ]; then
+              MIRROR_STATE=pending
+            fi
+          else
+            echo "::error::Cannot check publication of mirror release $TRIGGER."
+            exit 1
+          fi
+          if [ "$TAG_STATE" = missing ] && { [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$MIRROR_STATE" != new ]; }; then
+            echo "::error::An existing release or mirror tag requires its original obsidian-v$TRIGGER tag."
+            exit 1
+          fi
           echo "version=$TRIGGER" >> "$GITHUB_OUTPUT"
-          if ! gh release view "$TRIGGER" --repo cavi-ai/companion-for-claude >/dev/null 2>&1; then
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "::notice::Release $TRIGGER already published; nothing to mirror for this tag."
-          echo "skip=true" >> "$GITHUB_OUTPUT"
-          if [ "$TRIGGER" != "$VERSION" ]; then
-            echo "::notice::Tag version $TRIGGER predates the current manifest version $VERSION."
-          fi
+          echo "mirror_state=$MIRROR_STATE" >> "$GITHUB_OUTPUT"
+          echo "tag_state=$TAG_STATE" >> "$GITHUB_OUTPUT"
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6.1.1
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.32.1
 
-      - name: Use Node 22
+      - name: Use Node 26.15.1
         uses: actions/setup-node@v6
         with:
-          node-version: "22.x"
+          node-version: "26.15.1"
           cache: pnpm
           cache-dependency-path: obsidian-plugin/pnpm-lock.yaml
 
+      # Typecheck, lint and tests run here only when the plugin CI has no passing verify job for this tree.
+      - name: Find the CI result for this commit
+        id: ci
+        working-directory: obsidian-plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if bash tools/plugin-ci-verified.sh release; then
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install, verify, build
         working-directory: obsidian-plugin
+        env:
+          VERIFIED: ${{ steps.ci.outputs.verified }}
         run: |
           pnpm install --frozen-lockfile
-          pnpm run typecheck
-          pnpm run lint
-          pnpm test
+          if [ "$VERIFIED" != true ]; then
+            pnpm run typecheck
+            pnpm run lint
+            pnpm test
+          fi
           pnpm run build
           test -f main.js
 
-      # manifest, package.json, versions.json, and CHANGELOG must agree with the trigger.
-      - name: Verify version lockstep
-        working-directory: obsidian-plugin
-        run: pnpm run verify:version "${{ steps.state.outputs.version }}"
+      # Reserve the verified commit before changing the mirror. A competing push
+      # to this tag must fail without overwriting the other release.
+      - name: Pin the release commit
+        env:
+          VERSION: ${{ steps.state.outputs.version }}
+          TAG_STATE: ${{ steps.state.outputs.tag_state }}
+        run: |
+          set -euo pipefail
+          if [ "$TAG_STATE" = missing ]; then
+            git push origin "HEAD:refs/tags/obsidian-v$VERSION"
+          fi
+          node obsidian-plugin/tools/verify-release-tag.mjs "$VERSION"
 
       - name: Mirror source into the release repo
-        if: steps.state.outputs.skip != 'true'
+        if: steps.state.outputs.mirror_state == 'new'
         env:
           GH_TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
         run: |
@@ -121,7 +159,7 @@ jobs:
 
       # The tag triggers release.yml on the release repo.
       - name: Tag the release repo
-        if: steps.state.outputs.skip != 'true'
+        if: steps.state.outputs.mirror_state == 'new'
         env:
           GH_TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
         run: |
@@ -136,14 +174,14 @@ jobs:
           git push origin "refs/tags/$VERSION"
 
       - name: Wait for the release repo to publish
-        if: steps.state.outputs.skip != 'true'
+        if: steps.state.outputs.mirror_state != 'published'
         env:
           GH_TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
         run: |
           set -euo pipefail
           VERSION="$(node -p "require('./obsidian-plugin/manifest.json').version")"
           for _ in $(seq 30); do
-            if gh release view "$VERSION" --repo cavi-ai/companion-for-claude >/dev/null 2>&1; then
+            if gh api "repos/cavi-ai/companion-for-claude/releases/tags/$VERSION" >/dev/null 2>&1; then
               echo "Release $VERSION published."
               exit 0
             fi
@@ -151,18 +189,6 @@ jobs:
           done
           echo "::error::Release $VERSION never appeared. Check the Release workflow on cavi-ai/companion-for-claude."
           exit 1
-
-      # Dispatch-cut releases left the monorepo untagged; a GITHUB_TOKEN push can't re-trigger this workflow.
-      - name: Tag the monorepo
-        run: |
-          set -euo pipefail
-          TAG="obsidian-v${{ steps.state.outputs.version }}"
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "::notice::$TAG already exists."
-            exit 0
-          fi
-          git tag "$TAG"
-          git push origin "refs/tags/$TAG"
 
       # The CAVI release artifact belongs to this development repository; the
       # Obsidian community release carries only main.js, manifest.json, styles.css.
@@ -199,10 +225,15 @@ jobs:
             --commit "$COMMIT" \
             --artifact-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${NAME}" \
             --artifact-sha256 "$SHA256" > "$RUNNER_TEMP/cavi-release-envelope.json"
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          node obsidian-plugin/tools/verify-release-tag.mjs "$VERSION"
+          if DRAFT="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
             gh release upload "$TAG" "$ARTIFACT" "$ARTIFACT.sha256" --clobber
+            if [ "$DRAFT" = true ]; then
+              node obsidian-plugin/tools/verify-release-tag.mjs "$VERSION"
+              gh release edit "$TAG" --draft=false --verify-tag
+            fi
           else
-            gh release create "$TAG" "$ARTIFACT" "$ARTIFACT.sha256" \
+            gh release create "$TAG" "$ARTIFACT" "$ARTIFACT.sha256" --verify-tag \
               --title "$TAG" \
               --notes "Companion for Claude ${VERSION}. Full notes: https://github.com/${GITHUB_REPOSITORY}/blob/main/CHANGELOG.md"
           fi

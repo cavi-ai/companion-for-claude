@@ -1,0 +1,129 @@
+{
+  "info": {
+    "id": "ses_1",
+    "projectID": "prj_1",
+    "agent": "build",
+    "model": {
+      "id": "model-b",
+      "providerID": "provider"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 120,
+      "output": 40,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "time": {
+      "created": 1764583200000,
+      "updated": 1764583209000
+    },
+    "title": "Merge the meeting notes",
+    "location": {
+      "directory": "/v/vault"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_1",
+      "type": "user",
+      "text": "Merge the meeting notes",
+      "time": {
+        "created": 1764583201000
+      }
+    },
+    {
+      "id": "msg_2",
+      "type": "synthetic",
+      "text": "Injected context",
+      "time": {
+        "created": 1764583201100
+      }
+    },
+    {
+      "id": "msg_3",
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "model-b",
+        "providerID": "provider"
+      },
+      "time": {
+        "created": 1764583202000,
+        "completed": 1764583208000
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "Look first."
+        },
+        {
+          "type": "tool",
+          "id": "call_1",
+          "name": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "Meetings/A.md"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "a"
+              }
+            ]
+          },
+          "time": {
+            "created": 1764583202100
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_2",
+          "name": "patch",
+          "state": {
+            "status": "completed",
+            "input": {
+              "patchText": "*** Begin Patch\n*** Update File: Meetings/B.md\n*** Move to: Meetings/All.md\n@@\n-b\n+all\n*** Delete File: Meetings/A.md\n*** End Patch"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "ok"
+              }
+            ]
+          },
+          "time": {
+            "created": 1764583203000
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_3",
+          "name": "write",
+          "state": {
+            "status": "error",
+            "input": {
+              "path": "Meetings/Denied.md",
+              "content": "x"
+            },
+            "error": {
+              "type": "unknown",
+              "message": "denied"
+            }
+          },
+          "time": {
+            "created": 1764583204000
+          }
+        },
+        {
+          "type": "text",
+          "text": "Merged both notes into All."
+        }
+      ]
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addMcpServer, cachedModelHint, canDeleteDeviceModel, editMcpServer, regenerateMcpToken, removeMcpServer, selectEmbedding,
-  setCredential, setMcpEnabled, showCachedModelHint,
+  setAcpCommand, setCredential, setMcpEnabled, showCachedModelHint,
 } from "../../src/settingsItems/actions";
 import { DEFAULT_SETTINGS, type McpServerConfig, type PluginSettings } from "../../src/types";
 
@@ -13,6 +13,16 @@ describe("setCredential", () => {
     const s = fresh();
     setCredential(s, "apiKey", "  sk-ant-x \n");
     expect(s.apiKey).toBe("sk-ant-x");
+  });
+});
+
+describe("setAcpCommand", () => {
+  it("clears the chosen model only when the command changes", () => {
+    const s = { ...fresh(), acpCommand: "one --acp", acpModel: "m1" };
+    setAcpCommand(s, " one --acp ");
+    expect(s.acpModel).toBe("m1");
+    setAcpCommand(s, "two --acp");
+    expect(s).toMatchObject({ acpCommand: "two --acp", acpModel: "" });
   });
 });
 

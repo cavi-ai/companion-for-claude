@@ -80,13 +80,14 @@ export class ClaudeCompanionSettingTab extends PluginSettingTab {
     switch (key) {
       case "model":
       case "customModel":
+      case "claudeCodeModel":
       case "chatBackend":
       case "researchModel":
       case "openaiCompatModel":
         if (key === "chatBackend") {
           const backend = this.plugin.settings.chatBackend;
           const r = this.plugin.router();
-          const cli = backend === "claude-cli" ? r.claudeCli : backend === "codex-cli" ? r.codexCli : backend === "opencode-cli" ? r.opencodeCli : backend === "agy-cli" ? r.agyCli : null;
+          const cli = backend === "claude-cli" ? r.claudeCli : backend === "codex-cli" ? r.codexCli : backend === "opencode-cli" ? r.opencodeCli : backend === "agy-cli" ? r.agyCli : backend === "acp-cli" ? r.acpCli : null;
           if (cli) void cli.refresh().then(() => this.plugin.refreshViews());
         }
         this.plugin.refreshViews();

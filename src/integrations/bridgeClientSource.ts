@@ -2,6 +2,8 @@
 // Node scripts (the desktop extension CJS proxy and the companion-vault ESM CLI).
 // Pure module: no Obsidian imports.
 
+import { MCP_NAME_PARAMS, MCP_PROTOCOL_VERSION } from "../mcp/protocol";
+
 /** Platform expression returning Companion's per-user application data directory. */
 export function bridgeDataDirExpression(appDir: string): string {
   const quoted = JSON.stringify(appDir);
@@ -30,6 +32,25 @@ export const BRIDGE_LOOPBACK_CHECK_SOURCE = String.raw`function isLoopbackBridge
   if (authority.includes("@") || parsed.username !== "" || parsed.password !== "") return false;
   const host = parsed.hostname.toLowerCase();
   return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}`;
+
+/** The headers of one bridge request: credentials, plus the body fields MCP mirrors into headers. */
+export const BRIDGE_REQUEST_HEADERS_SOURCE = String.raw`const NAME_PARAMS = ${JSON.stringify(MCP_NAME_PARAMS)};
+function headerText(value) {
+  const plain = /^[\x21-\x7e]([\x20-\x7e]*[\x21-\x7e])?$/.test(value) && !/^=\?base64\?.*\?=$/.test(value);
+  return plain ? value : "=?base64?" + Buffer.from(value, "utf8").toString("base64") + "?=";
+}
+function requestHeaders(message, token) {
+  const headers = {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    authorization: "Bearer " + token,
+    "mcp-protocol-version": "${MCP_PROTOCOL_VERSION}",
+    "mcp-method": message.method,
+  };
+  const name = message.params && message.params[NAME_PARAMS[message.method]];
+  if (typeof name === "string") headers["mcp-name"] = headerText(name);
+  return headers;
 }`;
 
 /** Parses an HTTP MCP response body (either SSE `data:` frames or plain JSON). */

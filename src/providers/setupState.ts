@@ -2,7 +2,7 @@
 // Pure + testable; the ChatView setup card and send gate both key off this.
 
 export interface SetupInputs {
-  backend: "claude" | "local" | "auto" | "custom" | "device" | "claude-cli" | "codex-cli" | "opencode-cli" | "agy-cli";
+  backend: "claude" | "local" | "auto" | "custom" | "device" | "claude-cli" | "codex-cli" | "opencode-cli" | "agy-cli" | "acp-cli";
   hasAnthropicCredential: boolean;
   /** Claude Code binary found and signed in (desktop). */
   hasClaudeCli?: boolean;
@@ -12,6 +12,8 @@ export interface SetupInputs {
   hasOpencodeCli?: boolean;
   /** Antigravity binary found and signed in (desktop). */
   hasAgyCli?: boolean;
+  /** The configured ACP agent starts and is not signed out (desktop). */
+  hasAcpCli?: boolean;
 }
 
 interface CliSignedIn { hasCredentials(): boolean }
@@ -24,6 +26,7 @@ export function credentialSetupInputs(router: {
   codexCli?: CliSignedIn | undefined;
   opencodeCli?: CliSignedIn | undefined;
   agyCli?: CliSignedIn | undefined;
+  acpCli?: CliSignedIn | undefined;
 }): SetupInputs {
   return {
     backend: router.chatBackend,
@@ -32,6 +35,7 @@ export function credentialSetupInputs(router: {
     hasCodexCli: router.codexCli?.hasCredentials() ?? false,
     hasOpencodeCli: router.opencodeCli?.hasCredentials() ?? false,
     hasAgyCli: router.agyCli?.hasCredentials() ?? false,
+    hasAcpCli: router.acpCli?.hasCredentials() ?? false,
   };
 }
 
@@ -47,5 +51,6 @@ export function needsCredentialSetup(s: SetupInputs): boolean {
   if (s.backend === "codex-cli") return s.hasCodexCli !== true;
   if (s.backend === "opencode-cli") return s.hasOpencodeCli !== true;
   if (s.backend === "agy-cli") return s.hasAgyCli !== true;
+  if (s.backend === "acp-cli") return s.hasAcpCli !== true;
   return !s.hasAnthropicCredential;
 }

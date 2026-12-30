@@ -3,8 +3,10 @@
 // Pure — unit-tested with scripted transports.
 
 import type { JsonRpcRequest, JsonRpcResponse, McpToolDef } from "./protocol";
-import { MCP_PROTOCOL_VERSION } from "./protocol";
 import { isRecord } from "../records";
+
+/** The revision offered to external servers in the initialize handshake. */
+const EXTERNAL_PROTOCOL_VERSION = "2025-06-18";
 
 export interface McpTransport {
   /** Send one JSON-RPC message; resolves with the correlated reply, or null for notifications (HTTP 202). */
@@ -73,7 +75,7 @@ export class McpClientSession {
   async initialize(): Promise<void> {
     if (this.ready) return;
     const result = asRecord(await this.request("initialize", {
-      protocolVersion: MCP_PROTOCOL_VERSION,
+      protocolVersion: EXTERNAL_PROTOCOL_VERSION,
       capabilities: {},
       clientInfo: { name: "claude-companion", version: this.clientVersion },
     }));

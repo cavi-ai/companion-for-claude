@@ -8,6 +8,7 @@ describe("mobileModelChoices", () => {
       configuredOllamaModel: "llama3.1:8b",
       openaiCompatHost: "http://127.0.0.1:1234",
       openaiCompatModel: "mlx-3b",
+      claudeModels: [],
     })).toEqual(expect.arrayContaining([
       { value: "ollama:llama3.1:8b", label: "llama3.1:8b · local", provider: "local" },
       { value: "custom:mlx-3b", label: "mlx-3b · endpoint", provider: "custom" },
@@ -20,6 +21,7 @@ describe("mobileModelChoices", () => {
       configuredOllamaModel: "qwen3:8b",
       openaiCompatHost: "",
       openaiCompatModel: "",
+      claudeModels: [{ id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" }, { id: "claude-opus-5-5", label: "Claude Opus 5.5" }],
     });
 
     expect(choices.filter((choice) => isMobileModelChoiceActive(choice, "anthropic", "claude-sonnet-5-5")))

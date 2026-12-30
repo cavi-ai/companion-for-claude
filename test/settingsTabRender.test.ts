@@ -10,14 +10,15 @@ import type { McpServerConfig } from "../src/types";
 import type ClaudeCompanionPlugin from "../src/main";
 import { fakeSemantic } from "./fakes/semantic";
 import type { SemanticIndexProgress } from "../src/semantic/progress";
-import { curatedModels } from "./fakes/curatedModels";
+import { noPrices, reportedCatalogs } from "./fakes/modelCatalogs";
 
 function stubPlugin(): ClaudeCompanionPlugin & { settings: Record<string, unknown> } {
   const semantic = fakeSemantic();
   const plugin = {
     settings: structuredClone(DEFAULT_SETTINGS),
     saveSettings: async () => {},
-    claudeModels: curatedModels,
+    onSettingsChanged: () => () => {},
+    modelCatalogs: reportedCatalogs, modelPrices: noPrices,
     router: () => ({
       chatProvider: () => ({ provider: { id: "anthropic", label: "Claude (Anthropic API)" }, model: "claude-test" }), providerLabel: () => "Claude API", 
       anthropic: { hasCredentials: () => true, test: async () => ({ ok: true, detail: "" }) },
@@ -96,6 +97,17 @@ describe("settings definitions", () => {
     }
   });
 
+  it("selects one session host without changing the others", async () => {
+    const plugin = stubPlugin();
+    const tab = new ClaudeCompanionSettingTab(new App() as never, plugin);
+    await tab.setControlValue("memorySessionHosts.codex", true);
+    expect(plugin.settings.memorySessionHosts).toEqual({ "claude-code": true, codex: true, opencode: false });
+    await tab.setControlValue("memorySessionHosts.claude-code", false);
+    expect(tab.getControlValue("memorySessionHosts.claude-code")).toBe(false);
+    expect(tab.getControlValue("memorySessionHosts.codex")).toBe(true);
+    expect(DEFAULT_SETTINGS.memorySessionHosts.codex).toBe(false);
+  });
+
   it("round-trips a control through get/setControlValue, including the codec keys", async () => {
     const plugin = stubPlugin();
     const tab = new ClaudeCompanionSettingTab(new App() as never, plugin);
@@ -113,6 +125,21 @@ describe("settings definitions", () => {
     await tab.setControlValue("artifactBaseTags", "one, two ,, three");
     expect(plugin.settings.artifactBaseTags).toEqual(["one", "two", "three"]);
     expect(tab.getControlValue("artifactBaseTags")).toBe("one, two, three");
+  });
+
+  it("keeps YouTube caption retrieval opt-in when automatic enrichment is enabled", async () => {
+    const plugin = stubPlugin();
+    const tab = new ClaudeCompanionSettingTab(new App() as never, plugin);
+    const capture = settingsSections(tab.getSettingsCatalog()).find((section) => section.id === "capture");
+    expect(capture?.items).toContainEqual(expect.objectContaining({
+      name: "Fetch YouTube captions",
+      control: { type: "toggle", key: "sourceFetchYoutubeCaptions" },
+    }));
+    await tab.setControlValue("sourceEnrichOnCreate", true);
+    expect(plugin.settings.sourceCaptureConsent).toBe("allow");
+    expect(tab.getControlValue("sourceFetchYoutubeCaptions")).toBe(false);
+    await tab.setControlValue("sourceFetchYoutubeCaptions", true);
+    expect(plugin.settings.sourceFetchYoutubeCaptions).toBe(true);
   });
 
   it("edits the new-chat context defaults through nested codec keys", async () => {
@@ -199,7 +226,7 @@ describe("settings definitions", () => {
 });
 
 describe("Research Desk & discovery page", () => {
-  it("lists the research model first with four options and no legacy controls", () => {
+  it("lists the research model first with four options and one control", () => {
     const all = flatten(definitionsOf());
     const page = all.find((i) => i.name === "Research Desk & discovery");
     expect(page?.items?.[0]?.name).toBe("Research model");
@@ -298,8 +325,8 @@ describe("rich settings details", () => {
     row.render!(setting, undefined);
     const detail = setting.settingEl.querySelector(".cc-setting-detail")!;
     expect(detail.parent).toBe(setting.settingEl);
-    expect(detail.querySelectorAll(".cc-snippet")).toHaveLength(4);
-    expect(detail.querySelectorAll(".cc-snippet-copy").map((button) => button.getAttribute("aria-label"))).toEqual(["Copy Claude Code", "Copy Claude Desktop", "Copy Antigravity", "Copy Codex"]);
+    expect(detail.querySelectorAll(".cc-snippet")).toHaveLength(6);
+    expect(detail.querySelectorAll(".cc-snippet-copy").map((button) => button.getAttribute("aria-label"))).toEqual(["Copy Claude Code", "Copy Claude Desktop", "Copy Antigravity", "Copy Codex", "Copy OpenCode", "Copy Gemini CLI"]);
     const code = detail.querySelectorAll("code").map((element) => element.textContent).join("\n");
     expect(code).not.toContain("test-secret-token-never-rendered");
     expect(code).toContain("127.0.0.1");
@@ -317,7 +344,7 @@ describe("rich settings details", () => {
     row.render!(setting, undefined);
     expect(setting.settingEl.querySelectorAll(".cc-setting-snippets")).toHaveLength(1);
     expect(setting.settingEl.querySelector(".cc-setting-snippets")).toBe(first);
-    expect(setting.settingEl.querySelectorAll(".cc-snippet")).toHaveLength(4);
+    expect(setting.settingEl.querySelectorAll(".cc-snippet")).toHaveLength(6);
     plugin.settings.mcpToken = "";
     row.render!(setting, undefined);
     expect(setting.settingEl.querySelectorAll(".cc-snippet")).toHaveLength(0);
@@ -573,6 +600,25 @@ describe("Claude Code backend settings", () => {
     }) as never;
     const item = flatten(definitionsOf(plugin)).find((i) => i.name === "Step 1 — connect to Claude");
     expect(item?.visible?.()).toBe(true);
+  });
+
+  it("names what keeps the installed CLI from running when the check found a problem", () => {
+    const text = (probe: { problem?: string } | null): string => {
+      const plugin = stubPlugin();
+      plugin.settings.chatBackend = "codex-cli";
+      plugin.router = () => ({
+        chatProvider: () => ({ provider: { id: "codex-cli", label: "Codex" }, model: "" }), providerLabel: () => "Codex",
+        codexCli: { hasCredentials: () => false, probe: () => probe },
+      }) as never;
+      const item = flatten(definitionsOf(plugin)).find((i) => i.name === "Step 1 — connect to Claude");
+      const setting = new Setting(new FakeElement() as unknown as HTMLElement);
+      item!.render!(setting, undefined);
+      return (setting.settingEl as unknown as FakeElement).querySelectorAll("p").map((p) => p.textContent).join(" ");
+    };
+    const problem = text({ problem: "Codex 9.9.9 does not support --json." });
+    expect(problem).toContain("Codex 9.9.9 does not support --json.");
+    expect(problem).not.toContain("not signed in");
+    expect(text(null)).toContain("Codex is not signed in. Run `codex login` in a terminal.");
   });
 
   it("renders Desktop integrations as a plain settings button", () => {

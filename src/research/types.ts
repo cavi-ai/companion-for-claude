@@ -10,6 +10,9 @@ export const RESEARCH_TYPE_NAMES = [
   "research-document",
 ] as const;
 export type ResearchTypeName = (typeof RESEARCH_TYPE_NAMES)[number];
+export function isResearchType(type: unknown): type is ResearchTypeName {
+  return RESEARCH_TYPE_NAMES.some(name => name === type);
+}
 export type EvidenceRelation = "supports" | "challenges" | "contextualizes";
 
 export interface DiscoverySourceProvenance {

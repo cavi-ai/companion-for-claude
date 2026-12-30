@@ -10,7 +10,7 @@ import { DEFAULT_SETTINGS } from "../../src/types";
 import { ChatView } from "../../src/view/ChatView";
 import type { CompanionChromeDependencies } from "../../src/view/companionChrome";
 import { conversationFakes } from "../fakes/conversations";
-import { curatedModels } from "../fakes/curatedModels";
+import { CHOSEN_MODEL, noPrices, reportedCatalogs } from "../fakes/modelCatalogs";
 
 const fakeElement = (): HTMLElement => new FakeElement() as unknown as HTMLElement;
 
@@ -66,8 +66,8 @@ describe("Chat render lifecycle", () => {
     });
     const plugin = {
       settings,
-      claudeModels: curatedModels, router: () => ({
-        chatProvider: () => ({ provider, model: DEFAULT_SETTINGS.model }),
+      modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
+        chatProvider: () => ({ provider, model: CHOSEN_MODEL }),
         chatBackend: "claude",
         chatCapabilities: () => ({ agentActions: false, claudeControls: true, metered: true, local: false, cli: false }),
         chatToolCapable: async () => false,
@@ -93,7 +93,7 @@ describe("Chat render lifecycle", () => {
       renderer: { renderInto(el: HTMLElement, markdown: string): Promise<void> };
       run(userText: string): Promise<void>;
     };
-    seam.controls = defaultChatControls(DEFAULT_SETTINGS.model);
+    seam.controls = defaultChatControls(CHOSEN_MODEL);
     seam.messagesEl = fakeElement();
     seam.sendBtn = fakeElement() as unknown as HTMLButtonElement;
     seam.usageEl = fakeElement();
@@ -131,8 +131,8 @@ describe("Chat render lifecycle", () => {
     fakes.stubTurns();
     const plugin = {
       settings,
-      claudeModels: curatedModels, router: () => ({
-        chatProvider: () => ({ provider, model: DEFAULT_SETTINGS.model }),
+      modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
+        chatProvider: () => ({ provider, model: CHOSEN_MODEL }),
         chatBackend: "claude",
         chatCapabilities: () => ({ agentActions: false, claudeControls: true, metered: true, local: false, cli: false }),
         chatToolCapable: async () => false,
@@ -158,7 +158,7 @@ describe("Chat render lifecycle", () => {
       renderer: { renderInto(el: HTMLElement, markdown: string): Promise<void> };
       run(userText: string): Promise<void>;
     };
-    seam.controls = defaultChatControls(DEFAULT_SETTINGS.model);
+    seam.controls = defaultChatControls(CHOSEN_MODEL);
     seam.messagesEl = fakeElement();
     seam.sendBtn = fakeElement() as unknown as HTMLButtonElement;
     seam.usageEl = fakeElement();
@@ -194,8 +194,8 @@ describe("Chat render lifecycle", () => {
     const turns = fakes.stubTurns();
     const plugin = {
       settings,
-      claudeModels: curatedModels, router: () => ({
-        chatProvider: () => ({ provider, model: DEFAULT_SETTINGS.model }),
+      modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
+        chatProvider: () => ({ provider, model: CHOSEN_MODEL }),
         chatBackend: "claude",
         chatCapabilities: () => ({ agentActions: false, claudeControls: true, metered: true, local: false, cli: false }),
         chatToolCapable: async () => false,
@@ -223,7 +223,7 @@ describe("Chat render lifecycle", () => {
       onClose(): Promise<void>;
       loadConversation(conversation: Conversation): void;
     };
-    seam.controls = defaultChatControls(DEFAULT_SETTINGS.model);
+    seam.controls = defaultChatControls(CHOSEN_MODEL);
     seam.messagesEl = fakeElement();
     seam.sendBtn = fakeElement() as unknown as HTMLButtonElement;
     seam.usageEl = fakeElement();
@@ -270,8 +270,8 @@ describe("Chat render lifecycle", () => {
     const provider = { id: "anthropic", stream: async () => undefined };
     const plugin = {
       settings: structuredClone(DEFAULT_SETTINGS),
-      claudeModels: curatedModels, router: () => ({
-        chatProvider: () => ({ provider, model: DEFAULT_SETTINGS.model }),
+      modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
+        chatProvider: () => ({ provider, model: CHOSEN_MODEL }),
         chatCapabilities: () => { throw new Error("router unavailable"); },
       }),
       composeSystemPrompt: () => "system",
@@ -283,7 +283,7 @@ describe("Chat render lifecycle", () => {
       controls: ReturnType<typeof defaultChatControls>;
       runners: { agentTurn(messages: [], handlers: AgentTurnHandlers, signal: AbortSignal): Promise<{ text: string; trace: unknown[]; error?: Error }> };
     };
-    seam.controls = defaultChatControls(DEFAULT_SETTINGS.model);
+    seam.controls = defaultChatControls(CHOSEN_MODEL);
     const handlers: AgentTurnHandlers = { onText: vi.fn() };
 
     const result = await seam.runners.agentTurn([], handlers, new AbortController().signal);
@@ -298,7 +298,7 @@ describe("Chat render lifecycle", () => {
     const provider = { id: "claude-cli", stream: async () => undefined };
     const plugin = {
       settings: structuredClone(DEFAULT_SETTINGS),
-      claudeModels: curatedModels, router: () => ({ chatProvider: () => ({ provider, model: DEFAULT_SETTINGS.model }) }),
+      modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({ chatProvider: () => ({ provider, model: CHOSEN_MODEL }) }),
       externalMcpTools: async () => { await discovery; return []; },
       agentTools: () => ({ definitions: () => [] }),
       composeSystemPrompt: () => "system",
@@ -311,7 +311,7 @@ describe("Chat render lifecycle", () => {
         turnRunnerFor: ReturnType<typeof vi.fn>;
       };
     };
-    seam.controls = defaultChatControls(DEFAULT_SETTINGS.model);
+    seam.controls = defaultChatControls(CHOSEN_MODEL);
     view.mode.setCapable(true);
     seam.runners.turnRunnerFor = vi.fn();
     const controller = new AbortController();
@@ -359,7 +359,7 @@ describe("Chat render lifecycle", () => {
     seam.sendBtn = fakeElement() as unknown as HTMLButtonElement;
     seam.usageEl = fakeElement();
     seam.gaugeFillEl = fakeElement();
-    seam.controls = defaultChatControls(DEFAULT_SETTINGS.model);
+    seam.controls = defaultChatControls(CHOSEN_MODEL);
     seam.renderer.renderInto =async () => undefined;
     seam.updateUsageBar = () => undefined;
     seam.loadConversation({
@@ -429,7 +429,7 @@ describe("Chat render lifecycle", () => {
     fakes.stubTurns();
     const plugin = {
       settings,
-      claudeModels: curatedModels, router: () => ({
+      modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
         chatProvider: () => ({ provider: claudeProvider, model: "claude-model" }),
         chatBackend: "auto",
         chatCapabilities: () => ({ agentActions: false, claudeControls: true, metered: true, local: false, cli: false }),
@@ -456,7 +456,7 @@ describe("Chat render lifecycle", () => {
       renderer: { renderInto(el: HTMLElement, markdown: string): Promise<void> };
       run(userText: string): Promise<void>;
     };
-    seam.controls = defaultChatControls(DEFAULT_SETTINGS.model);
+    seam.controls = defaultChatControls(CHOSEN_MODEL);
     seam.messagesEl = fakeElement();
     seam.sendBtn = fakeElement() as unknown as HTMLButtonElement;
     seam.usageEl = fakeElement();
@@ -485,7 +485,7 @@ describe("Chat render lifecycle", () => {
       app,
       activity: new ActivityStore(),
       snapshot: () => ({
-        chatBackend: "claude", chatModel: DEFAULT_SETTINGS.model, agentModeEnabled: false, vaultContextEnabled: true,
+        chatBackend: "claude", chatModel: CHOSEN_MODEL, agentModeEnabled: false, vaultContextEnabled: true,
         memoryIngestOnSave: false, utilityBackend: "claude", sourceEnrichOnCreate: true,
         sourceInboxFolder: "Clippings", sourceCaptureEnabled: false, clipperStatus: "not-set-up",
         semanticEnabled: true, embeddingEngine: "builtin", embeddingModel: "EmbeddingGemma",
@@ -500,14 +500,14 @@ describe("Chat render lifecycle", () => {
     const settings = structuredClone(DEFAULT_SETTINGS);
     const plugin = {
       settings,
-      claudeModels: curatedModels, router: () => ({
+      modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
         chatBackend: "claude",
         anthropic: { hasCredentials: () => true },
         claudeCli: { hasCredentials: () => false },
         chatCapabilities: () => ({ agentActions: false, claudeControls: true, metered: true, local: false, cli: false }),
         chatToolCapable: async () => false,
         chatReasoningActive: async () => false,
-        chatProvider: () => ({ provider: { id: "anthropic" }, model: DEFAULT_SETTINGS.model }),
+        chatProvider: () => ({ provider: { id: "anthropic" }, model: CHOSEN_MODEL }),
       }),
       mcpStats: () => ({ running: false, port: null, activeRequests: 0, handledRequests: 0 }),
       shell: () => ({ companionChrome: () => chromeDeps }),

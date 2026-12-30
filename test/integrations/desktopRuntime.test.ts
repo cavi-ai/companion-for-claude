@@ -366,48 +366,36 @@ describe("DesktopRuntime", () => {
   });
 
   const DESKTOP_CONFIG = "/Users/test/Library/Application Support/Claude/claude_desktop_config.json";
-  const LEGACY_ENTRY = { command: "npx", args: ["-y", "mcp-remote", "http://127.0.0.1:22360/mcp", "--header", "Authorization: Bearer old-token"] };
   const desktopRuntime = (fs: MemoryFs, openPath: (path: string) => Promise<void>) =>
     new DesktopRuntime({ exec: new FakeExec(new Map()), fs, platform: "darwin", homeDir: "/Users/test", tempDir: "/tmp/companion/", openPath });
 
   const CONNECTION_FILE = "/Users/test/Library/Application Support/Companion for Claude/bridge.json";
   const CONNECTOR_SCRIPT = "/Users/test/Library/Application Support/Companion for Claude/server/index.js";
 
-  it("writes the connection file and the bundle, opens it, and removes the mcp-remote entry earlier versions wrote", async () => {
+  it("writes the connection file and the bundle, opens it, and leaves Claude Desktop's config alone", async () => {
     const fs = new MemoryFs();
-    fs.files.set(DESKTOP_CONFIG, JSON.stringify({ theme: "dark", mcpServers: { keep: { command: "keep" }, "obsidian-vault": LEGACY_ENTRY } }));
+    const config = JSON.stringify({ theme: "dark", mcpServers: { "obsidian-vault": { command: "npx", args: ["-y", "mcp-remote", "http://127.0.0.1:22360/mcp"] } } });
+    fs.files.set(DESKTOP_CONFIG, config);
     const opened: string[] = [];
     const result = await desktopRuntime(fs, async (path) => { opened.push(path); }).installClaudeDesktop({ port: 22360, token: "bridge-token" });
 
     const bundlePath = "/tmp/companion/companion-obsidian-vault.mcpb";
-    expect(result).toEqual({ bundlePath, connectionPath: CONNECTION_FILE, configPath: DESKTOP_CONFIG, backupPath: `${DESKTOP_CONFIG}.backup`, legacyRemoved: true });
+    expect(result).toEqual({ bundlePath, connectionPath: CONNECTION_FILE, configPath: DESKTOP_CONFIG });
     expect(opened).toEqual([bundlePath]);
     expect(JSON.parse(fs.files.get(CONNECTION_FILE)!)).toEqual({ url: "http://127.0.0.1:22360/mcp", token: "bridge-token" });
-    expect(JSON.parse(fs.files.get(DESKTOP_CONFIG)!)).toEqual({ theme: "dark", mcpServers: { keep: { command: "keep" } } });
+    expect(fs.files.get(DESKTOP_CONFIG)).toBe(config);
+    expect(fs.backups).toEqual([]);
+    expect(fs.writes.map((write) => write.path)).toEqual([CONNECTION_FILE]);
     const files = unzipSync(fs.binaries.get(bundlePath)!);
     expect(Object.keys(files).sort()).toEqual(["manifest.json", "server/index.js"]);
     expect(Object.values(files).map((data) => strFromU8(data)).join("\n")).not.toContain("bridge-token");
   });
 
-  it("leaves Claude Desktop's config alone when it holds no entry Companion wrote", async () => {
-    for (const original of [null, "{", JSON.stringify({ mcpServers: { keep: { command: "keep" } } })]) {
-      const fs = new MemoryFs();
-      if (original !== null) fs.files.set(DESKTOP_CONFIG, original);
-      const result = await desktopRuntime(fs, async () => undefined).installClaudeDesktop({ port: 22360, token: "secret" });
-      expect(result.legacyRemoved).toBe(false);
-      expect(fs.backups).toEqual([]);
-      expect(fs.writes.map((write) => write.path)).toEqual([CONNECTION_FILE]);
-    }
-  });
-
-  it("keeps the old entry and says where the bundle is when Claude Desktop cannot open it", async () => {
+  it("says where the bundle is when Claude Desktop cannot open it", async () => {
     const fs = new MemoryFs();
-    const original = JSON.stringify({ mcpServers: { "obsidian-vault": LEGACY_ENTRY } });
-    fs.files.set(DESKTOP_CONFIG, original);
     const install = desktopRuntime(fs, async () => { throw new Error("No application knows how to open the file"); })
       .installClaudeDesktop({ port: 22360, token: "secret" });
     await expect(install).rejects.toThrow("Open /tmp/companion/companion-obsidian-vault.mcpb with Claude Desktop.");
-    expect(fs.files.get(DESKTOP_CONFIG)).toBe(original);
     expect(fs.writes.map((write) => write.path)).toEqual([CONNECTION_FILE]);
   });
 

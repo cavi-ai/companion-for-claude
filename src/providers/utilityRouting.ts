@@ -116,8 +116,8 @@ export class UtilityRouting {
       return selection.reason === "invalid-endpoint" ? "Unavailable · invalid utility endpoint" : "Unavailable on mobile";
     }
     if (selection.provider.id === "anthropic") return `Claude (Anthropic API) · ${selection.model}`;
-    if (selection.provider.id === "ollama") return `Ollama · ${selection.model}`;
-    return `OpenAI-compatible endpoint · ${selection.model}`;
+    if (selection.provider.id === "ollama") return `Ollama · ${selection.model || "no model selected"}`;
+    return `OpenAI-compatible endpoint · ${selection.model || "no model selected"}`;
   }
 
   private providerEndpoint(provider: ProviderId): string | undefined {

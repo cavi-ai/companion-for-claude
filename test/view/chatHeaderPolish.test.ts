@@ -4,10 +4,12 @@ import { ActivityStore } from "../../src/activity/store";
 import type ClaudeCompanionPlugin from "../../src/main";
 import { DEFAULT_SETTINGS } from "../../src/types";
 import { ChatView } from "../../src/view/ChatView";
+import { ChatTurnService } from "../../src/chat/turnService";
+import type { Transcript } from "../../src/view/chat/Transcript";
 import type { CompanionChromeDependencies } from "../../src/view/companionChrome";
 import { conversationFakes } from "../fakes/conversations";
 import { ActionModal } from "../../src/view/ActionModal";
-import { curatedModels } from "../fakes/curatedModels";
+import { catalogsListing, CHOSEN_MODEL, noPrices, pricesListing, reportedCatalogs } from "../fakes/modelCatalogs";
 
 /** Same shape as chatRenderLifecycle.test.ts's desktop-header plugin stub, reused for onOpen()-driven header tests. */
 function headerPlugin(fakes = conversationFakes()): ClaudeCompanionPlugin {
@@ -18,7 +20,7 @@ function headerPlugin(fakes = conversationFakes()): ClaudeCompanionPlugin {
     app,
     activity: new ActivityStore(),
     snapshot: () => ({
-      chatBackend: "claude", chatModel: DEFAULT_SETTINGS.model, agentModeEnabled: false, vaultContextEnabled: true,
+      chatBackend: "claude", chatModel: CHOSEN_MODEL, agentModeEnabled: false, vaultContextEnabled: true,
       memoryIngestOnSave: false, utilityBackend: "claude", sourceEnrichOnCreate: true,
       sourceInboxFolder: "Clippings", sourceCaptureEnabled: false, clipperStatus: "not-set-up",
       semanticEnabled: true, embeddingEngine: "builtin", embeddingModel: "EmbeddingGemma",
@@ -33,14 +35,14 @@ function headerPlugin(fakes = conversationFakes()): ClaudeCompanionPlugin {
   return {
     app,
     settings: fakes.settings,
-    claudeModels: curatedModels, router: () => ({
+    modelCatalogs: reportedCatalogs, modelPrices: noPrices, router: () => ({
       chatBackend: "claude",
       anthropic: { hasCredentials: () => true },
       claudeCli: { hasCredentials: () => false },
       chatCapabilities: () => ({ agentActions: false, claudeControls: true, metered: true, local: false, cli: false }),
       chatToolCapable: async () => false,
       chatReasoningActive: async () => false,
-      chatProvider: () => ({ provider: { id: "anthropic" }, model: DEFAULT_SETTINGS.model }),
+      chatProvider: () => ({ provider: { id: "anthropic" }, model: CHOSEN_MODEL }),
     }),
     mcpStats: () => ({ running: false, port: null, activeRequests: 0, handledRequests: 0 }),
     shell: () => ({ companionChrome: () => chromeDeps }),
@@ -97,6 +99,86 @@ describe("Desktop chat header polish", () => {
   });
   afterEach(() => {
     Platform.isMobile = false;
+  });
+
+  it.each([
+    ["a priced model", { [CHOSEN_MODEL]: { input: 2, output: 10 } }, /session 1\.0M↑ 1\.0M↓ ≈ \$12\.00$/],
+    ["a model without a price", {}, /session 1\.0M↑ 1\.0M↓$/],
+  ])("totals a session on %s", async (_case, prices, expected) => {
+    const view = await openHeader();
+    const listed = await pricesListing(prices);
+    const seam = view as unknown as { plugin: { modelPrices: () => typeof listed }; chat: { turn: { session: unknown } }; updateUsageBar(): void };
+    seam.plugin.modelPrices = () => listed;
+    seam.chat.turn.session = { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0, requests: [{ input_tokens: 1_000_000, output_tokens: 1_000_000, request: { provider: "anthropic", model: CHOSEN_MODEL } }] };
+    seam.updateUsageBar();
+    expect((view.contentEl as unknown as FakeElement).querySelector(".cc-usage-text")?.textContent).toMatch(expected);
+  });
+
+  it("prices every request of one agent turn at its own tier", async () => {
+    const view = await openHeader();
+    const listed = await pricesListing({ [CHOSEN_MODEL]: { input: 1, output: 10, tiers: [{ above: 200_000, input: 5, output: 50 }] } });
+    const turns = new ChatTurnService();
+    const seam = view as unknown as { plugin: { modelPrices: () => typeof listed }; transcript: Transcript };
+    seam.plugin.modelPrices = () => listed;
+    const turn = turns.start("c", {
+      turnId: "t", title: "T", completeTurn: async () => undefined, interruptTurn: async () => undefined, registerTurn: () => () => undefined,
+      run: async ({ onUsage }) => {
+        await Promise.resolve();
+        for (const input of [150_000, 150_000, 1_000_000]) {
+          const request = { provider: "anthropic", model: CHOSEN_MODEL };
+          onUsage?.({ input_tokens: input, output_tokens: 1, request });
+          onUsage?.({ output_tokens: 100_000, request });
+        }
+        return { text: "Done", trace: [] };
+      },
+    });
+    const { bubble, body } = seam.transcript.createAssistantBubble();
+    Object.assign(bubble, { dataset: {} });
+    seam.transcript.startTurnRendering("c", bubble, body, false, turns);
+    await turn.result;
+    await vi.waitFor(() => expect((view.contentEl as unknown as FakeElement).querySelector(".cc-usage-text")?.textContent).toMatch(/session 1\.3M↑ 300k↓ ≈ \$12\.30$/));
+  });
+
+  it("shows the token estimate without a gauge when the model has no reported window", async () => {
+    const view = await openHeader();
+    const root = view.contentEl as unknown as FakeElement;
+    expect(root.querySelector(".cc-gauge")?.classList.has("is-hidden")).toBe(false);
+    const unreported = await catalogsListing({ claude: [{ id: CHOSEN_MODEL, label: "Model" }] });
+    (view as unknown as { plugin: { modelCatalogs: () => unknown } }).plugin.modelCatalogs = () => unreported;
+    (view as unknown as { updateUsageBar(): void }).updateUsageBar();
+    expect(root.querySelector(".cc-gauge")?.classList.has("is-hidden")).toBe(true);
+    expect(root.querySelector(".cc-usage-text")?.textContent).toMatch(/^~\S+ ctx$/);
+  });
+
+  it("re-estimates the context with the ratio learned for the selected model", async () => {
+    const view = await openHeader();
+    const catalogs = await catalogsListing({ claude: [{ id: CHOSEN_MODEL, label: "Model", contextWindow: 1_000_000 } as { id: string; label: string }] });
+    const seam = view as unknown as { plugin: { modelCatalogs: () => typeof catalogs }; messages: { role: "user"; content: string }[]; updateUsageBar(): void };
+    seam.plugin.modelCatalogs = () => catalogs;
+    seam.messages = [{ role: "user", content: "x".repeat(4_000_000) }];
+    const estimate = () => {
+      seam.updateUsageBar();
+      return (view.contentEl as unknown as FakeElement).querySelector(".cc-usage-text")?.textContent;
+    };
+    expect(estimate()).toMatch(/^~1\.4M \/ 1\.0M ctx/);
+    catalogs.claude.usageRecorder()(CHOSEN_MODEL, 8000, { input_tokens: 1000 });
+    expect(estimate()).toMatch(/^~50\dk \/ 1\.0M ctx/);
+  });
+
+  it("asks for a model in the header until one is chosen, then takes the chosen one", async () => {
+    const fakes = conversationFakes();
+    const plugin = headerPlugin(fakes);
+    const router = plugin.router();
+    plugin.router = () => ({ ...router, chatProvider: () => ({ provider: { id: "anthropic" }, model: fakes.settings.model }) }) as unknown as ReturnType<ClaudeCompanionPlugin["router"]>;
+    const view = new ChatView(new WorkspaceLeaf(plugin.app as unknown as App), plugin);
+    (view as unknown as { containerEl: unknown }).containerEl = { style: { setProperty: () => undefined } };
+    await view.onOpen();
+    const label = () => (view.contentEl as unknown as FakeElement).querySelector(".cc-model-text")?.textContent;
+    expect(label()).toBe("Choose a model");
+    fakes.settings.model = CHOSEN_MODEL;
+    view.refreshModelLabel();
+    expect(label()).toBe("Claude Sonnet 5.5");
+    expect((view as unknown as { controls: { model: string } }).controls.model).toBe(CHOSEN_MODEL);
   });
 
   it("keeps session actions together and secondary controls outside the model button", async () => {
@@ -168,7 +250,7 @@ describe("Desktop chat header polish", () => {
     expect(openModelMenu).not.toHaveBeenCalled();
   });
 
-  it("overflow menu includes Distill this chat, MCP bridge…, and Capture a Claude Code session… when memoryEnabled", () => {
+  it("overflow menu includes Distill this chat, MCP bridge…, and Capture an agent session… when memoryEnabled", () => {
     const plugin = headerPlugin();
     plugin.settings.memoryEnabled = true;
     const view = new ChatView(new WorkspaceLeaf(plugin.app as unknown as App), plugin);
@@ -180,7 +262,7 @@ describe("Desktop chat header polish", () => {
     expect(titles).toContain("Distill this chat");
     expect(titles).not.toContain("Save chat to vault");
     expect(titles).toContain("MCP bridge…");
-    expect(titles).toContain("Capture a Claude Code session…");
+    expect(titles).toContain("Capture an agent session…");
   });
 
   it("mobile keeps labeled Sessions and More without desktop-only MCP", async () => {

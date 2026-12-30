@@ -22,7 +22,7 @@ export function isReviewedClaimFallback(envelope: DraftSectionEnvelope): boolean
   return envelope.provider === "companion" && envelope.model === REVIEWED_CLAIM_FALLBACK_MODEL;
 }
 
-/** Preserve legacy Companion outline markers while distinguishing accepted fallback text. */
+/** Outline sections and accepted fallback text share a provider; only the fallback carries its own model name. */
 export function isOutlineEnvelope(envelope: DraftSectionEnvelope): boolean {
   return envelope.provider === "companion" && !isReviewedClaimFallback(envelope);
 }
@@ -40,7 +40,7 @@ export interface ParsedDraftSection {
   modifiedSinceReview: boolean;
 }
 
-export type DraftDocumentFormat = "v2" | "v1" | "none";
+export type DraftDocumentFormat = "v2" | "none";
 
 export interface DraftSectionParseResult {
   format: DraftDocumentFormat;
@@ -56,13 +56,10 @@ export interface ManagedSectionInput {
 
 export const PROVENANCE_LANGUAGE = "claude-provenance";
 const PROVENANCE_FENCE = `\`\`\`${PROVENANCE_LANGUAGE}`;
-const V1_MARKER = "<!-- cavi:draft-section";
-const V1_START = /<!-- cavi:draft-section version=1 meta=([^\s]+) fingerprint=([a-z0-9-]+) -->\n/g;
 
 interface Line { text: string; start: number; next: number }
 interface Block { start: number; end: number; json: string }
 interface LocatedSection extends ParsedDraftSection { bodyStart: number; bodyEnd: number }
-interface V1Section extends ParsedDraftSection { start: number; end: number; acceptedFingerprint: string }
 
 const validString = (value: unknown): value is string => typeof value === "string" && Boolean(value.trim());
 const optionalString = (value: unknown): value is string | undefined => value === undefined || validString(value);
@@ -75,7 +72,7 @@ export function draftMarkdownFingerprint(markdown: string): string {
 }
 
 export function containsReservedMarker(text: string): boolean {
-  return text.includes(V1_MARKER) || text.includes(PROVENANCE_FENCE);
+  return text.includes(PROVENANCE_FENCE);
 }
 
 function envelopeFrom(value: unknown): DraftSectionEnvelope | undefined {
@@ -214,43 +211,6 @@ function locateV2(text: string, block: Block): { sections: LocatedSection[]; iss
   return { sections, issues, entries };
 }
 
-function v1Heading(envelope: DraftSectionEnvelope): string {
-  const claim = envelope.claimPaths[0] ?? envelope.id;
-  return sectionHeading((claim.split("/").pop() ?? claim).replace(/\.md$/i, ""));
-}
-
-function locateV1(text: string): { sections: V1Section[]; issues: string[] } {
-  const sections: V1Section[] = [];
-  const issues: string[] = [];
-  for (const match of text.matchAll(V1_START)) {
-    let envelope: DraftSectionEnvelope | undefined;
-    try { envelope = envelopeFrom(JSON.parse(decodeURIComponent(match[1] ?? ""))); } catch { envelope = undefined; }
-    if (!envelope) { issues.push("Malformed draft section provenance envelope"); continue; }
-    const contentStart = (match.index ?? 0) + match[0].length;
-    const endMarker = `\n<!-- cavi:draft-section:end id=${envelope.id} -->`;
-    const markerIndex = text.indexOf(endMarker, contentStart);
-    if (markerIndex < 0) { issues.push(`Draft section ${envelope.id} is missing its closing marker`); continue; }
-    const raw = text.slice(contentStart, markerIndex);
-    const trimmed = raw.trim();
-    const lead = /^##\s+(.+?)\s*$/.exec(trimmed.split("\n", 1)[0] ?? "");
-    const acceptedFingerprint = match[2] ?? "";
-    sections.push({
-      envelope,
-      heading: lead ? sectionHeading(lead[1]!) : v1Heading(envelope),
-      markdown: normalizeSectionBody(lead ? trimmed.slice(trimmed.indexOf("\n") < 0 ? trimmed.length : trimmed.indexOf("\n") + 1) : raw),
-      modifiedSinceReview: fnv1aFingerprint(raw) !== acceptedFingerprint,
-      acceptedFingerprint,
-      start: match.index ?? 0,
-      end: markerIndex + endMarker.length,
-    });
-  }
-  sections.forEach((section, at) => {
-    const gap = text.slice(section.end, sections[at + 1]?.start ?? text.length).trim();
-    if (gap && !/^## \S/.test(gap)) issues.push(`Text after "${section.heading}" is outside a managed section — put it under its own ## heading, then clean up again`);
-  });
-  return { sections, issues };
-}
-
 const publicSection = ({ envelope, heading, markdown, modifiedSinceReview }: ParsedDraftSection): ParsedDraftSection => ({ envelope, heading, markdown, modifiedSinceReview });
 
 const toLf = (text: string): string => text.replace(/\r\n?/g, "\n");
@@ -258,16 +218,10 @@ const toLf = (text: string): string => text.replace(/\r\n?/g, "\n");
 export function parseDraftSections(source: string): DraftSectionParseResult {
   const document = toLf(source);
   const blocks = provenanceBlocks(document);
-  const hasV1 = document.includes(V1_MARKER);
-  if (blocks.length && hasV1) return { format: "v2", sections: [], issues: ["Document mixes old and new section markers"] };
   if (blocks.length > 1) return { format: "v2", sections: [], issues: ["Document has more than one provenance block"] };
   if (blocks[0]) {
     const located = locateV2(document, blocks[0]);
     return { format: "v2", sections: located.sections.map(publicSection), issues: located.issues };
-  }
-  if (hasV1) {
-    const located = locateV1(document);
-    return { format: "v1", sections: located.sections.map(publicSection), issues: located.issues };
   }
   return { format: "none", sections: [], issues: [] };
 }
@@ -288,34 +242,12 @@ export function renderManagedDocument(preamble: string, sections: ManagedSection
   return `${[preamble.trim(), ...parts, renderProvenanceBlock(entries)].filter(Boolean).join("\n\n")}\n`;
 }
 
-export function convertV1Document(source: string): { document: string; converted: number } {
-  const document = toLf(source);
-  if (!document.includes(V1_MARKER)) return { document, converted: 0 };
-  if (provenanceBlocks(document).length) throw new Error("Document mixes old and new section markers");
-  const { sections, issues } = locateV1(document);
-  if (issues.length) throw new Error(`Research document has malformed managed sections: ${issues.join("; ")}`);
-  if (!sections.length) return { document, converted: 0 };
-  const entries: ProvenanceEntry[] = [];
-  let out = "";
-  let cursor = 0;
-  for (const section of sections) {
-    out += document.slice(cursor, section.start);
-    out += section.markdown ? `## ${section.heading}\n\n${section.markdown}\n` : `## ${section.heading}\n`;
-    cursor = section.end;
-    entries.push({ ...section.envelope, heading: section.heading, fingerprint: section.modifiedSinceReview ? section.acceptedFingerprint : draftMarkdownFingerprint(section.markdown) });
-  }
-  out += document.slice(cursor);
-  validateDocumentCitationKeys(entries);
-  return { document: `${out.trimEnd()}\n\n${renderProvenanceBlock(entries)}\n`, converted: sections.length };
-}
-
 export function applyDraftSection(source: string, previewed: ParsedDraftSection, envelope: DraftSectionEnvelope, markdown: string): string {
   if (envelope.id !== previewed.envelope.id) throw new Error("Replacement draft section id must match the previewed section");
   assertSafeEnvelope(envelope);
   const body = normalizeSectionBody(markdown);
   if (!body) throw new Error("Draft section Markdown must not be empty");
-  const document = toLf(source);
-  const current = document.includes(V1_MARKER) ? convertV1Document(document).document : document;
+  const current = toLf(source);
   const blocks = provenanceBlocks(current);
   if (blocks.length !== 1) throw new Error("Research document has no managed sections");
   const block = blocks[0]!;

@@ -75,6 +75,9 @@ test.describe("Claude Code backend, live", () => {
       const { page } = harness;
       await openChat(page);
       const chat = page.locator(".cc-chat-root").first();
+      await chat.locator(".cc-model").click();
+      await page.locator('.cc-model-picker [data-backend="claude"] .cc-model-option').first().click({ timeout: 30_000 });
+      await expect(chat.locator(".cc-model-text")).not.toHaveText("Choose a model");
       await expect(chat.getByRole("button", { name: /^Choose model and backend: Claude Code · .+$/ })).toBeVisible({ timeout: 20_000 });
 
       // stream

@@ -34,7 +34,7 @@ export class ConversationDrafts {
     const entries = [...drafts].flatMap(([id, draft]) => {
       const sources = draftSourcesState(draft.sources);
       const hasSources = sources.paths.length || sources.media.length || sources.pages.length;
-      // The current context stays at the top level for older workspace layouts.
+      // The open conversation's context is saved at the top level of the view state.
       const context = id !== conversationId && hasSources ? { context: sources } : {};
       if (!draft.text && !("context" in context)) return [];
       return [{ conversationId: id, text: draft.text, ...context }];

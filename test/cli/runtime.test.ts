@@ -3,7 +3,7 @@ import { agyExecutableCandidates, parseAuthStatus, parseShellPath, parseVersion,
 import { agyBackend } from "../../src/cli/backends/agy";
 import { codexBackend } from "../../src/cli/backends/codex";
 import { claudeBackend } from "../../src/cli/backends/claude";
-import { claudeExecutableCandidates } from "../../src/integrations/desktopRuntime";
+import { claudeExecutableCandidates } from "../../src/integrations/desktop";
 
 describe("parseAuthStatus", () => {
   it("reads the JSON form", () => {

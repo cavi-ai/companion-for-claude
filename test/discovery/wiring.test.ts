@@ -95,11 +95,11 @@ describe("scholarly discovery plugin wiring", () => {
 
   it("does no discovery work while loading settings or refreshing views", async () => {
     const plugin = pluginHarness();
-    Object.defineProperty(plugin, "loadData", { value: async () => ({ settings: { discoveryMaxResults: 999 } }) });
+    Object.defineProperty(plugin, "loadData", { value: async () => ({ settings: { discoveryEnabled: true } }) });
     Object.defineProperty(plugin, "app", { value: { workspace: { getLeavesOfType: () => [] } } });
     await plugin.loadSettings();
     plugin.refreshViews();
-    expect(plugin.settings).not.toHaveProperty("discoveryMaxResults");
+    expect(plugin.settings.discoveryEnabled).toBe(true);
     expect(requestUrl).not.toHaveBeenCalled();
   });
 

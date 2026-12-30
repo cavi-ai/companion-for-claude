@@ -1,8 +1,14 @@
-// The rig's hermetic bin dir: fake claude/codex/opencode plus a login-shell
+// The rig's hermetic bin dir: fake claude/codex/opencode and an ACP agent, plus a login-shell
 // stub, so no test can ever reach a real agent CLI binary on this machine.
 
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { REPORTED_MODELS } from "./models.ts";
+
+const INITIALIZE_REPLY = JSON.stringify({
+  type: "control_response",
+  response: { subtype: "success", request_id: "models", response: { models: REPORTED_MODELS.map(({ id, label }) => ({ value: id, displayName: label })) } },
+});
 
 const FAKE_CLAUDE = `#!/bin/sh
 log="$(dirname "$0")/claude-argv.log"
@@ -12,8 +18,14 @@ case "$*" in
   *"plugin marketplace list --json"*) printf '[{"name":"cavi-ai","repo":"cavi-ai/plugins"}]\\n' ;;
   *"plugin list --json"*) printf '[{"id":"obsidian-agent@cavi-ai","enabled":true}]\\n' ;;
   *"--input-format stream-json"*)
-    printf 'ARGV %s\\n' "$*" >> "$log"
+    # The log records turns only, so a model-list handshake leaves no ARGV or STDIN line.
+    logged=
     while IFS= read -r line; do
+      case "$line" in
+        *'"type":"control_request"'*) printf '%s\\n' '${INITIALIZE_REPLY}'; continue ;;
+      esac
+      [ -n "$logged" ] || printf 'ARGV %s\\n' "$*" >> "$log"
+      logged=1
       printf 'STDIN %s\\n' "$line" >> "$log"
       case "$line" in
         *'"text":"make it fail"'*|*'"text":"please make it fail"'*)
@@ -70,12 +82,52 @@ if (args.includes("--version")) {
 }
 `;
 
-// Keep commands outside the modeled protocols hermetic as well.
-const fakeMinimalCli = (name: string): string => `#!/bin/sh
+const FAKE_OPENCODE = `#!/bin/sh
+event() { printf '{"type":"%s","timestamp":1,"sessionID":"ses_e2e","part":{"id":"%s","sessionID":"ses_e2e","messageID":"msg_e2e",%s}}\\n' "$1" "$2" "$3"; }
 case "$*" in
-  *--version*) printf '0.0.0-e2e (${name})\\n' ;;
-  *) printf '{"type":"result","result":"fixture ${name} completed"}\\n' ;;
+  *--version*) printf '0.0.0-e2e\\n' ;;
+  "run --help") printf 'FLAGS\\n  --session, -s string\\n  --model, -m string\\n  --format choice\\n  --archived\\n  --title string\\n\\nGLOBAL FLAGS\\n  --standalone\\n' ;;
+  "auth list"*) printf '[{"id":"e2e","name":"E2E","connections":[{"type":"env","name":"E2E_API_KEY"}]}]\\n' ;;
+  models*) printf 'e2e/opencode-model\\n' ;;
+  "run --format json --standalone"*)
+    cat > /dev/null
+    event step_start prt_1 '"type":"step-start","snapshot":"e2e"'
+    event text prt_2 '"type":"text","text":"pong from opencode","time":{"start":1,"end":1}'
+    event step_finish prt_3 '"type":"step-finish","reason":"stop","snapshot":"e2e","cost":0,"tokens":{"input":1,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}' ;;
+  *) printf 'Unsupported fixture OpenCode command\\n' >&2; exit 2 ;;
 esac
+`;
+
+/** Speaks ACP v1 over stdio: one model, one permission request per turn that asks for it, two message chunks per reply. */
+const FAKE_ACP = `import { createInterface } from "node:readline";
+import { appendFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+const log = join(dirname(fileURLToPath(import.meta.url)), "acp-agent.log");
+const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
+const update = (update) => send({ method: "session/update", params: { sessionId: "e2e-acp-session", update } });
+const configOptions = [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "e2e-acp-model", options: [{ value: "e2e-acp-model", name: "E2E ACP model" }] }];
+let promptId = null;
+const reply = (text) => {
+  for (const part of ["pong from ", text]) update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: part } });
+  send({ id: promptId, result: { stopReason: "end_turn" } });
+};
+for await (const line of createInterface({ input: process.stdin })) {
+  const message = JSON.parse(line);
+  appendFileSync(log, line + "\\n");
+  if (message.method === "initialize") send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { options: {} } }, agentInfo: { name: "e2e-agent", title: "E2E agent", version: "0.0.0" }, authMethods: [] } });
+  else if (message.method === "session/options") send({ id: message.id, result: { configOptions } });
+  else if (message.method === "session/new") send({ id: message.id, result: { sessionId: "e2e-acp-session", configOptions } });
+  else if (message.method === "session/prompt") {
+    promptId = message.id;
+    if (!message.params.prompt.some((block) => block.text?.includes("list the folder"))) { reply("the agent"); continue; }
+    send({ id: "permission", method: "session/request_permission", params: { sessionId: "e2e-acp-session", toolCall: { toolCallId: "t1", title: "List the folder", kind: "execute", rawInput: { command: "ls -la" } }, options: [{ optionId: "once", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] } });
+  } else if (message.id === "permission") {
+    const allowed = message.result.outcome.optionId === "once";
+    update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: allowed ? "completed" : "failed" });
+    reply(allowed ? "an approved action" : "a declined action");
+  } else if (message.id !== undefined && message.method) send({ id: message.id, error: { code: -32601, message: "Method not found" } });
+}
 `;
 
 const LOGIN_SHELL = `#!/bin/sh
@@ -98,11 +150,14 @@ export async function installFakeCli(root: string): Promise<{ bin: string; argvL
   const nodeExecutable = `'${process.execPath.replace(/'/g, "'\\''")}'`;
   await writeFile(codex, `#!/bin/sh\nexec ${nodeExecutable} "$(dirname "$0")/codex.mjs" "$@"\n`);
   await chmod(codex, 0o755);
-  for (const name of ["opencode"]) {
-    const path = join(bin, name);
-    await writeFile(path, fakeMinimalCli(name));
-    await chmod(path, 0o755);
-  }
+  const opencode = join(bin, "opencode");
+  await writeFile(opencode, FAKE_OPENCODE);
+  await chmod(opencode, 0o755);
+  const acp = join(bin, "acp-agent");
+  await writeFile(join(bin, "acp-agent.mjs"), FAKE_ACP);
+  await writeFile(join(bin, "acp-agent.log"), "");
+  await writeFile(acp, `#!/bin/sh\nexec ${nodeExecutable} "$(dirname "$0")/acp-agent.mjs" "$@"\n`);
+  await chmod(acp, 0o755);
   const loginShell = join(bin, "login-shell");
   await writeFile(loginShell, LOGIN_SHELL);
   await chmod(loginShell, 0o755);

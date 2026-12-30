@@ -114,12 +114,12 @@ export function titleFromHtml(html: string): string {
   return "Claude artifact";
 }
 
-export function sanitizeFileName(name: string): string {
+export function sanitizeFileName(name: string, limit = 80): string {
   return (
     name
       .replace(/[\\/:*?"<>|#^[\]]/g, " ")
       .replace(/\s+/g, " ")
       .trim()
-      .slice(0, 80) || "Untitled"
+      .slice(0, limit) || "Untitled"
   );
 }

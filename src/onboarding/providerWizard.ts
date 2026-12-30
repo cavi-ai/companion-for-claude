@@ -1,10 +1,12 @@
 // Pure catalog, status derivation, and helpers for the 3-step Provider Setup Wizard.
 
+import { acpBackend } from "../cli/backends/acp";
 import { agyBackend } from "../cli/backends/agy";
 import { claudeBackend } from "../cli/backends/claude";
 import { codexBackend } from "../cli/backends/codex";
 import { opencodeBackend } from "../cli/backends/opencode";
 import type { CliBackend } from "../cli/backends/types";
+import { cliNotReadyText } from "../cli/notReady";
 import type { CliProvider } from "../providers/cliProvider";
 import type { CliBackendId, ProviderRouter } from "../providers/router";
 import { sanitizeEndpointForDisplay } from "../providers/endpointPolicy";
@@ -24,6 +26,7 @@ export interface WizardProviderCard {
 }
 
 export const CLI_WIZARD_BACKENDS: Record<CliBackendId, CliBackend> = {
+  "acp-cli": acpBackend,
   "agy-cli": agyBackend,
   "claude-cli": claudeBackend,
   "codex-cli": codexBackend,
@@ -31,24 +34,25 @@ export const CLI_WIZARD_BACKENDS: Record<CliBackendId, CliBackend> = {
 };
 
 export const CLI_INSTALL_HINTS: Record<CliBackendId, string> = {
+  "acp-cli": "Install the agent, sign in with its own command, then check it here.",
   "agy-cli": "Install Antigravity CLI (`agy`), then run `agy` in your terminal to sign in.",
   "claude-cli": "Install Claude Code, then run `claude auth login`.",
   "codex-cli": "Install Codex CLI, then run `codex login`.",
   "opencode-cli": "Install OpenCode, then run `opencode auth login`.",
 };
 
-export const CLI_IDS: readonly CliBackendId[] = ["agy-cli", "claude-cli", "codex-cli", "opencode-cli"];
+export const CLI_IDS: readonly CliBackendId[] = ["agy-cli", "claude-cli", "codex-cli", "opencode-cli", "acp-cli"];
 
 export function cliSignInCommand(backend: CliBackend): string {
   return /`([^`]+)`/.exec(backend.signInHint)?.[1] ?? backend.binary;
 }
 
 export function isCliWizardProvider(id: WizardProviderId): id is CliBackendId {
-  return id === "agy-cli" || id === "claude-cli" || id === "codex-cli" || id === "opencode-cli";
+  return id === "agy-cli" || id === "claude-cli" || id === "codex-cli" || id === "opencode-cli" || id === "acp-cli";
 }
 
 export function cliProviderOf(router: ProviderRouter, id: CliBackendId): CliProvider | undefined {
-  return id === "agy-cli" ? router.agyCli : id === "claude-cli" ? router.claudeCli : id === "codex-cli" ? router.codexCli : router.opencodeCli;
+  return id === "acp-cli" ? router.acpCli : id === "agy-cli" ? router.agyCli : id === "claude-cli" ? router.claudeCli : id === "codex-cli" ? router.codexCli : router.opencodeCli;
 }
 
 export function defaultWizardProvider(settings: PluginSettings, router: ProviderRouter, isMobile: boolean): WizardProviderId {
@@ -61,6 +65,7 @@ export function defaultWizardProvider(settings: PluginSettings, router: Provider
 }
 
 const CLI_SUBTITLES: Record<CliBackendId, string> = {
+  "acp-cli": "Any agent that speaks the Agent Client Protocol",
   "agy-cli": "Google Antigravity desktop CLI subscription",
   "claude-cli": "Anthropic Claude Code desktop CLI subscription",
   "codex-cli": "OpenAI Codex desktop CLI subscription",
@@ -71,20 +76,23 @@ export function buildWizardProviderCards(settings: PluginSettings, router: Provi
   const cards: WizardProviderCard[] = [];
   if (!isMobile) {
     for (const id of CLI_IDS) {
-      const b = CLI_WIZARD_BACKENDS[id];
       const p = cliProviderOf(router, id);
+      const b = p?.backend ?? CLI_WIZARD_BACKENDS[id];
+      const unset = b.protocol !== undefined && !b.protocol.commandLine().trim();
       const ok = p?.hasCredentials?.() === true;
       const probe = p?.probe?.() ?? null;
       cards.push({
         id,
         label: b.label,
         subtitle: CLI_SUBTITLES[id],
-        badgeText: ok ? "Signed in" : probe ? "Sign-in required" : "Not detected",
-        badgeState: ok ? "ready" : probe ? "warning" : "missing",
+        badgeText: ok ? (b.protocol ? "Ready" : "Signed in") : unset ? "Set command" : probe ? (probe.problem ? "Cannot run" : "Sign-in required") : "Not detected",
+        badgeState: ok ? "ready" : unset ? "neutral" : probe ? "warning" : "missing",
         detail: ok
-          ? (probe?.version ? `${b.label} ${probe.version} ready` : `${b.label} is signed in and ready.`)
+          ? (b.protocol && probe ? `${probe.method} ${probe.version} ready`
+            : probe?.version ? `${b.label} ${probe.version} ready` : `${b.label} is signed in and ready.`)
+          : unset ? "Enter the command that starts your agent."
           : probe
-            ? `Installed (${probe.executable}) · ${b.signInHint}`
+            ? cliNotReadyText(b, probe)
             : `Install ${b.binary}, then ${b.signInHint}`,
         cliBackend: b,
       });
@@ -108,7 +116,7 @@ export function buildWizardProviderCards(settings: PluginSettings, router: Provi
       subtitle: "Private local models on this machine or LAN",
       badgeText: settings.chatBackend === "local" ? "Active" : "Local server",
       badgeState: settings.chatBackend === "local" ? "ready" : "neutral",
-      detail: `${sanitizeEndpointForDisplay(host)} · ${settings.ollamaModel || "llama3.1"}`,
+      detail: `${sanitizeEndpointForDisplay(host)} · ${settings.ollamaModel || "no model selected"}`,
     },
     {
       id: "custom",

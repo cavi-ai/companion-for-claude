@@ -40,6 +40,8 @@ describe("streamAttempt", () => {
     const onThinking = vi.fn();
     const onUsage = vi.fn();
     const onTruncated = vi.fn();
+    const refusal = { category: "cyber", explanation: null };
+    await expect(streamAttempt(provider(async (_r, h) => { h.onText("part"); h.onRefusal?.(refusal); h.onDone?.("part"); }), request, { onText: vi.fn() }, signal())).resolves.toEqual({ text: "part", trace: [], refusal });
     const usage = { input_tokens: 3, output_tokens: 5 };
     await streamAttempt(provider(async (_r, h) => { h.onThinking?.("hmm"); h.onUsage?.(usage); h.onTruncated?.(); h.onDone?.("ok"); }), request, { onText: vi.fn(), onThinking, onUsage, onTruncated }, signal());
     expect(onThinking).toHaveBeenCalledWith("hmm");

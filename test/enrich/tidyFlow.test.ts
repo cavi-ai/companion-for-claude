@@ -18,7 +18,7 @@ function rig() {
   vi.spyOn(router.anthropic, "complete").mockResolvedValue(response);
   vi.spyOn(router.anthropic, "stream").mockImplementation(async (_request, handlers) => { handlers.onText(response); handlers.onDone(response); });
   const activity = new ActivityStore();
-  const flows = new NoteFlows({ app, settings: () => settings, router: () => router, activity: () => activity, ontology: () => null });
+  const flows = new NoteFlows({ app, settings: () => settings, router: () => router, activity: () => activity, ontology: () => null, batchRuns: () => ({ enabled: () => false, start: async () => ({ handled: new Map(), waiting: [], rest: [] }) }) });
   return { app, file, router, flows, activity, settings };
 }
 async function review(): Promise<FakeElement> {

@@ -1,34 +1,21 @@
 // Pure (Obsidian-free) parsing of Anthropic streaming responses, extracted so
 // it can be unit-tested without a browser/Electron runtime.
 
-import type { ToolUseBlock } from "../providers/types";
+import type { ServerToolStep, ToolUseBlock } from "../providers/types";
+import type { RefusalDetails } from "../types";
+import { MessageAccumulator } from "./messageAccumulator";
 
 export interface SseEvent {
   type: string;
-  // `stop_reason` rides on the message_delta event's delta (e.g. "max_tokens").
-  delta?: { type?: string; text?: string; thinking?: string; stop_reason?: string; partial_json?: string };
+  // `stop_reason` rides on the message_delta event's delta (e.g. "max_tokens"), with `stop_details` on a refusal.
+  delta?: { type?: string; text?: string; thinking?: string; signature?: string; stop_reason?: string; stop_details?: Partial<RefusalDetails> | null; partial_json?: string; citation?: unknown };
   error?: { message?: string };
   // Usage appears on message_start (input/cache tokens) and message_delta (output).
   message?: { usage?: TokenUsage };
   usage?: TokenUsage;
-  // Content-block events (tool use) carry the block index and, on start, the block.
+  // Content-block events carry the block index and, on start, the block.
   index?: number;
-  content_block?: { type?: string; id?: string; name?: string };
-}
-
-/** A tool_use block still being streamed (input JSON arrives in fragments). */
-interface OpenToolBlock {
-  id: string;
-  name: string;
-  jsonBuf: string;
-}
-
-/**
- * Parser state for content blocks that span chunk boundaries. Thread the
- * returned state back into the next `parseSseChunk` call (like `remainder`).
- */
-export interface SseBlockState {
-  open: Record<number, OpenToolBlock>;
+  content_block?: { type?: string };
 }
 
 export interface TokenUsage {
@@ -39,10 +26,12 @@ export interface TokenUsage {
 }
 
 export interface SseParseResult {
-  /** Concatenated text deltas found in the consumed lines. */
+  /** Concatenated text deltas found in the consumed lines, with source links after each cited text. */
   text: string;
   /** Concatenated extended-thinking deltas (thinking_delta) in the consumed lines. */
   thinking: string;
+  /** The text of each thinking block that ended in the consumed lines; blocks without text are left out. */
+  thinkingBlocks: string[];
   /** The unconsumed trailing remainder (an incomplete final line). */
   remainder: string;
   /** Set if an `error` event was encountered. */
@@ -51,24 +40,31 @@ export interface SseParseResult {
   usage?: TokenUsage;
   /** Why generation stopped, if reported (e.g. "max_tokens" = truncated, "tool_use"). */
   stopReason?: string;
+  /** The category and explanation reported with a "refusal" stop reason. */
+  stopDetails?: Partial<RefusalDetails>;
   /** tool_use blocks completed in the consumed lines, in completion order. */
   toolUses: ToolUseBlock[];
-  /** Open-block state to thread into the next call. */
-  state: SseBlockState;
+  /** Steps of the tools the provider ran itself, in order. */
+  serverTools: ServerToolStep[];
+  /** The message so far; thread it into the next call. */
+  state: MessageAccumulator;
 }
 
 /**
  * Consume whole lines from an SSE `buffer`, returning any text deltas and the
  * leftover partial line. Call repeatedly as chunks arrive, feeding the previous
- * `remainder` (and, for tool-use streams, `state`) back in.
+ * `remainder` and `state` back in; after the last chunk `state` holds the finished message.
  */
-export function parseSseChunk(buffer: string, state: SseBlockState = { open: {} }): SseParseResult {
+export function parseSseChunk(buffer: string, state: MessageAccumulator = new MessageAccumulator()): SseParseResult {
   let text = "";
   let thinking = "";
   let error: string | undefined;
   let usage: TokenUsage | undefined;
   let stopReason: string | undefined;
+  let stopDetails: Partial<RefusalDetails> | undefined;
   const toolUses: ToolUseBlock[] = [];
+  const thinkingBlocks: string[] = [];
+  const serverTools: ServerToolStep[] = [];
   let nl: number;
   while ((nl = buffer.indexOf("\n")) !== -1) {
     const line = buffer.slice(0, nl).trim();
@@ -86,46 +82,36 @@ export function parseSseChunk(buffer: string, state: SseBlockState = { open: {} 
       text += evt.delta.text;
     } else if (evt.type === "content_block_delta" && evt.delta?.type === "thinking_delta" && evt.delta.thinking) {
       thinking += evt.delta.thinking;
-    } else if (evt.type === "content_block_delta" && evt.delta?.type === "input_json_delta" && evt.index !== undefined) {
-      const open = state.open[evt.index];
-      if (open) open.jsonBuf += evt.delta.partial_json ?? "";
-    } else if (evt.type === "content_block_start" && evt.content_block?.type === "tool_use" && evt.index !== undefined) {
-      state.open[evt.index] = { id: evt.content_block.id ?? "", name: evt.content_block.name ?? "", jsonBuf: "" };
-    } else if (evt.type === "content_block_stop" && evt.index !== undefined && state.open[evt.index]) {
-      const open = state.open[evt.index];
-      if (open) toolUses.push(finalizeToolBlock(open));
-      delete state.open[evt.index];
     } else if (evt.type === "error") {
       error = evt.error?.message ?? "Streaming error from Anthropic API";
     }
+    const ended = state.apply(evt);
+    if (ended?.type === "tool_use") toolUses.push(ended);
+    else if (ended?.type === "citations") text += ended.links;
+    else if (ended?.type === "server_tool") serverTools.push({ call: ended.call, ...(ended.result ? { result: ended.result } : {}) });
+    else if (ended?.thinking.trim()) thinkingBlocks.push(ended.thinking);
     if (evt.delta?.stop_reason) stopReason = evt.delta.stop_reason;
+    if (evt.delta?.stop_details) stopDetails = evt.delta.stop_details;
     // Merge any usage carried on this event (message_start / message_delta).
     const u = evt.message?.usage ?? evt.usage;
-    if (u) usage = mergeUsage(usage, u);
+    if (u) {
+      usage = mergeUsage(usage, u);
+      state.usage = mergeUsage(state.usage, u);
+    }
   }
   return {
     text,
     thinking,
+    thinkingBlocks,
     remainder: buffer,
     toolUses,
+    serverTools,
     state,
     ...(error !== undefined ? { error } : {}),
     ...(usage !== undefined ? { usage } : {}),
     ...(stopReason !== undefined ? { stopReason } : {}),
+    ...(stopDetails !== undefined ? { stopDetails } : {}),
   };
-}
-
-/** Parse an open block's accumulated input JSON; a parse failure becomes `parseError`. */
-function finalizeToolBlock(open: OpenToolBlock): ToolUseBlock {
-  const block: ToolUseBlock = { type: "tool_use", id: open.id, name: open.name, input: {} };
-  const raw = open.jsonBuf.trim();
-  if (raw.length === 0) return block;
-  try {
-    block.input = JSON.parse(raw) as Record<string, unknown>;
-  } catch (err) {
-    block.parseError = `Tool input was not valid JSON: ${err instanceof Error ? err.message : String(err)}`;
-  }
-  return block;
 }
 
 /** Merge two partial usage records, preferring later non-undefined values. */

@@ -30,7 +30,9 @@ export async function runCliCompletion(deps: CliCompletionDeps, req: CompletionR
   try {
     let argv: string[];
     let stdinText: string | null = null;
-    if (backend.processModel === "persistent") {
+    if (backend.protocol) {
+      argv = backend.buildCompletionArgv({ model: req.model, cwd });
+    } else if (backend.processModel === "persistent") {
       if (!deps.writeSystemPromptFile) throw new Error("writeSystemPromptFile is required for this backend");
       promptFile = await deps.writeSystemPromptFile(req.system);
       argv = backend.buildCompletionArgv({ model: req.model, cwd, systemPromptFile: promptFile });
@@ -40,7 +42,9 @@ export async function runCliCompletion(deps: CliCompletionDeps, req: CompletionR
       stdinText = backend.completionStdinPrompt?.(completionInput) ?? null;
     }
     if (req.signal?.aborted) throw cancelled();
-    return await converse(deps, req, deps.spawn(argv), stdinText, onText);
+    const spawned = deps.spawn(argv, backend.completionEnv?.());
+    const child = backend.protocol?.connect(spawned, { cwd, model: req.model, systemPrompt: req.system }) ?? spawned;
+    return await converse(deps, req, child, stdinText, onText);
   } finally {
     if (promptFile !== undefined) await deps.removeFile?.(promptFile);
   }
@@ -69,6 +73,7 @@ function converse(deps: CliCompletionDeps, req: CompletionRequest, child: CliChi
       fn();
     };
     const terminate = (): void => {
+      if (exited) return;
       child.kill("SIGTERM");
       killTimer = window.setTimeout(() => {
         if (!exited) child.kill("SIGKILL");
@@ -113,9 +118,11 @@ function converse(deps: CliCompletionDeps, req: CompletionRequest, child: CliChi
       reject(new Error(`Could not write to ${backend.label}: ${err.message}`));
     }));
     child.on("error", (err) => settle(() => reject(new Error(`${backend.label} failed to start: ${err.message}`))));
-    child.on("exit", (code) => {
+    child.on("exit", () => {
       exited = true;
       if (killTimer) window.clearTimeout(killTimer);
+    });
+    child.on("close", (code) => {
       handle(parser.flush());
       if (settled) return;
       if (code === 0 && backend.processModel === "per-turn") settle(() => resolve(text));

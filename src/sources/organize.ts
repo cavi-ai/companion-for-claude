@@ -81,7 +81,7 @@ export function parseOrganizeResponse(raw: string, candidates: OrganizeCandidate
   if (isTruncatedReply(raw)) return { proposals: [], unresolved: candidates.map((c) => c.path) };
 
   // Models reply with a JSON array as asked (possibly fenced/prose-wrapped),
-  // or (llama3.1 in the wild) a bare object for the first clip — the array is
+  // or (some small models) a bare object for the first clip — the array is
   // tried first, then a single object.
   const parsed = replyJson(raw, Array.isArray) ?? replyJson(raw, isRecord);
   if (parsed === undefined) return { proposals: [], unresolved: candidates.map((c) => c.path) };

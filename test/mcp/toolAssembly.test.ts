@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { documentationGuide } from "../releaseLayout";
 import { App, parseYaml } from "obsidian";
 import { VaultTools, type VaultToolsOptions } from "../../src/mcp/vaultTools";
 import { OntologyRegistry } from "../../src/ontology/registry";
@@ -27,6 +29,13 @@ function options(overrides: Partial<VaultToolsOptions> = {}): VaultToolsOptions 
 }
 
 describe("tool assembly", () => {
+  it.each(["agent-mode", "claude-code-bridge"])("keeps the %s reference in sync with the full tool catalog", (name) => {
+    const guide = readFileSync(documentationGuide(name), "utf8");
+    const rows = guide.split("\n").filter((line) => line.startsWith("| `")).map((row) => row.split("|")[1]).join(" ");
+    const tools = new VaultTools(new App() as never, options()).definitions().map((def) => def.name);
+    expect(rows.match(/\b[a-z]+_[a-z_]+\b/g)?.sort()).toEqual(tools.sort());
+  });
+
   it("lists the vault tools in discovery order around the research tools", () => {
     const names = new VaultTools(new App() as never, options()).definitions().map((d) => d.name);
     expect(names).toEqual([

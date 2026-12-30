@@ -2,6 +2,7 @@ import type { ActivityStore } from "../activity/store";
 import { ChatTurnLifecycle } from "../chat/turnLifecycle";
 import { renameTurnMedia, renameTurnContext } from "../chat/turnSources";
 import { currentCitationTargets, extractCitations, invalidateCitationTargets, renameCitationTargets } from "../chat/provenance";
+import { refusalSummary } from "../providers/refusal";
 import type { ChatMessage } from "../types";
 import type { PluginSettings } from "../types";
 import {
@@ -164,6 +165,7 @@ export class ConversationsController {
       "codex-cli": "Codex is working",
       "opencode-cli": "OpenCode is working",
       "agy-cli": "Antigravity is working",
+      "acp-cli": "ACP agent is working",
     };
     activity.update(activityId, {
       currentItem: cliWorking[input.backend] ?? "Response is running",
@@ -225,9 +227,16 @@ export class ConversationsController {
     const { state, persist } = this.deps;
     const conversation = state.get().conversations.find(({ id }) => id === conversationId);
     if (!conversation?.activeTurn || conversation.activeTurn.id !== turnId || conversation.activeTurn.state !== "running") return;
-    if (conversation.activeTurn.regenerating && messages.at(-1)?.role !== "assistant") {
-      await this.interruptTurn(conversationId, turnId, messages, "No replacement answer was received. Previous answer kept.");
-      return;
+    if (conversation.activeTurn.regenerating) {
+      const reply = messages.at(-1);
+      if (reply?.role !== "assistant") {
+        await this.interruptTurn(conversationId, turnId, messages, "No replacement answer was received. Previous answer kept.");
+        return;
+      }
+      if (reply.refusal && !conversation.messages.at(-1)?.refusal) {
+        await this.interruptTurn(conversationId, turnId, messages, refusalSummary(reply.refusal));
+        return;
+      }
     }
     const previousState = state.get();
     state.set(saveConversation(state.get(), touch(conversation, this.withCitationTargets(messages, conversation.messages), Date.now()), this.maxConversations()));
@@ -419,15 +428,17 @@ export class ConversationsController {
     await persist();
   }
 
-  /** Bind a Claude Code session id to a conversation (and its in-flight turn). */
-  async setCliSession(conversationId: string, sessionId: string): Promise<void> {
+  /** Bind a CLI session to its conversation and in-flight turn. */
+  async setCliSession(conversationId: string, sessionId: string, sessionScope?: string): Promise<void> {
     const { state, persist } = this.deps;
     state.set({
       ...state.get(),
       conversations: state.get().conversations.map((c) => {
         if (c.id !== conversationId) return c;
-        const updated = withCliSession(c, sessionId);
-        return updated.activeTurn ? { ...updated, activeTurn: { ...updated.activeTurn, cliSessionId: sessionId, updatedAt: Date.now() } } : updated;
+        const updated = withCliSession(c, sessionId, sessionScope);
+        if (!updated.activeTurn) return updated;
+        const { cliSessionScope: _scope, ...receipt } = updated.activeTurn;
+        return { ...updated, activeTurn: { ...receipt, cliSessionId: sessionId, ...(sessionScope ? { cliSessionScope: sessionScope } : {}), updatedAt: Date.now() } };
       }),
     });
     await persist();

@@ -49,17 +49,18 @@ export function renderDigestNote(d: SessionDigest, opts: RenderOptions): string 
   const maxActions = opts.maxActions ?? DEFAULT_MAX_ACTIONS;
   const lines: string[] = [buildFrontmatter(fm), ""];
 
-  const summary = d.prose.find((p) => p.role === "user")?.text.split("\n")[0] ?? "Claude session";
+  const assistant = d.assistant ?? "Claude";
+  const summary = d.prose.find((p) => p.role === "user")?.text.split("\n")[0] ?? `${assistant} session`;
   lines.push(`# ${summary}`, "");
 
   lines.push("## Conversation", "");
   for (const turn of d.prose.slice(0, maxProse)) {
-    lines.push(`**${turn.role === "user" ? "You" : "Claude"}:**`, "", turn.text, "");
+    lines.push(`**${turn.role === "user" ? "You" : assistant}:**`, "", turn.text, "");
   }
   if (d.prose.length > maxProse) lines.push(`_…and ${d.prose.length - maxProse} more turns._`, "");
 
   if (d.toolActions.length > 0) {
-    lines.push("## What Claude did", "");
+    lines.push(`## What ${assistant} did`, "");
     for (const a of d.toolActions.slice(0, maxActions)) {
       lines.push(a.target ? `- ${a.tool} — \`${a.target}\`` : `- ${a.tool}`);
     }
@@ -86,9 +87,8 @@ function escapeRe(s: string): string {
 
 /**
  * Write the digest note for `sessionId`. If a note in `folder` already carries
- * `session_id: <sessionId>` (or the legacy `claude-session:` key from ≤0.6.1),
- * modify it in place; otherwise create a new, uniquely-named note. This is the
- * idempotency guarantee for re-ingest, and it migrates old notes on re-capture.
+ * `session_id: <sessionId>`, modify it in place; otherwise create a new,
+ * uniquely-named note. This is the idempotency guarantee for re-ingest.
  */
 export async function writeDigestNote(
   app: App,
@@ -101,7 +101,7 @@ export async function writeDigestNote(
   const dir = normalizePath(folder);
   // Tolerate an optionally-quoted value so a reformatted/quoted frontmatter
   // (session_id: "abc") still matches and updates in place instead of duplicating.
-  const marker = new RegExp(`^(?:session_id|claude-session):\\s*["']?${escapeRe(sessionId)}["']?\\s*$`, "m");
+  const marker = new RegExp(`^session_id:\\s*["']?${escapeRe(sessionId)}["']?\\s*$`, "m");
 
   for (const f of app.vault.getMarkdownFiles()) {
     if (!f.path.startsWith(`${dir}/`)) continue;

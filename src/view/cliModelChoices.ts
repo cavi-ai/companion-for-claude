@@ -1,9 +1,9 @@
 import type { CliModel } from "../cli/modelDiscovery";
+import { distinctModels } from "../providers/localModels";
 
 export function cliModelChoices(models: CliModel[], configured: string, label: string): CliModel[] {
-  const choices = new Map<string, CliModel>([["", { id: "", label: `${label} default` }]]);
-  for (const model of models) if (model.id.trim()) choices.set(model.id, model);
+  const choices = distinctModels(models);
   const current = configured.trim();
-  if (current && !choices.has(current)) choices.set(current, { id: current, label: `${current} (current)` });
-  return [...choices.values()];
+  if (current && !choices.some(m => m.id === current)) choices.push({ id: current, label: `${current} (current)` });
+  return [{ id: "", label: `${label} default` }, ...choices];
 }

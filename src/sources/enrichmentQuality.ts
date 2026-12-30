@@ -35,7 +35,7 @@ function hasRawSecret(value: string): boolean {
   return sanitize(value) !== value;
 }
 
-function containsSecretBearingContent(value: unknown, seen = new WeakSet<object>()): boolean {
+export function containsSecretBearingContent(value: unknown, seen = new WeakSet<object>()): boolean {
   if (typeof value === "string") return hasSecretBearingContent(value);
   if (value === null || typeof value !== "object" || seen.has(value)) return false;
   seen.add(value);

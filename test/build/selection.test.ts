@@ -21,8 +21,8 @@ function harness() {
     settings: () => structuredClone(DEFAULT_SETTINGS),
     persist: async () => { saved = structuredClone(controller.serializeState()); },
     isMobile: false,
-    vault: { cachedRead: async (path) => files.get(path)!, processFile: async (path, fn) => { files.set(path, fn(files.get(path)!)); } },
-    writeFile: async (path, content) => { files.set(path, content); },
+    vault: { exists: (path) => files.has(path), cachedRead: async (path) => files.get(path)!, modifyFile: async (path, content) => { files.set(path, content); } },
+    createFile: async (path, content) => { files.set(path, content); },
     ensureFolder: async () => {}, openFile: async (path) => { opened.push(path); }, normalizePath: (path) => path,
     notice: (message) => { notices.push(message); }, confirm: async () => true,
     cloud: () => { throw new Error("not a cloud test"); },
@@ -77,11 +77,11 @@ describe("saved build selection", () => {
     const h = harness();
     const view = h.controller.viewDependencies();
     await h.controller.selectActiveRun("first");
-    const processFile = h.deps.vault.processFile;
+    const modifyFile = h.deps.vault.modifyFile;
     let release: (() => void) | undefined;
-    vi.spyOn(h.deps.vault, "processFile").mockImplementationOnce(async (path, transform) => {
+    vi.spyOn(h.deps.vault, "modifyFile").mockImplementationOnce(async (path, content) => {
       await new Promise<void>((resolve) => { release = resolve; });
-      await processFile(path, transform);
+      await modifyFile(path, content);
     });
     const pending = view.retryTracker();
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));

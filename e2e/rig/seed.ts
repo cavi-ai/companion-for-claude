@@ -60,15 +60,15 @@ export async function seedVault(vault: string, ports: StubPorts, options: Scenar
   const neutralOnboarding = { ontologySeedPrompted: true, semanticModelPrompted: true, sourceCaptureConsent: "deny", desktopIntegrationsOffered: true, settingsShowAdvanced: true };
   // An endpoint host with no model id is the reported bug's starting state.
   const endpoint = options.endpointModels === undefined ? {} : { openaiCompatHost: `http://127.0.0.1:${ports.endpointPort}`, openaiCompatModel: "" };
-  // The live binary 404s on a placeholder model id; omit it so the plugin's own default applies.
-  const modelFields = live ? {} : { model: "e2e-model", customModel: "" };
+  // The live binary 404s on a placeholder model id; a live spec picks one from the reported list.
+  const modelFields = live ? {} : { model: "e2e-model", customModel: "", ...(claudeCli ? { claudeCodeModel: "e2e-model" } : {}) };
   // The embed stub answers /api/embed with a deterministic vector so the built-in
   // engine can be pointed at "ollama" without a real Ollama install.
   const embed = !options.embedStub ? {} : { embeddingEngine: "ollama", ollamaHost: `http://127.0.0.1:${ports.embedPort}`, embeddingModel: "stub-embed", semanticEnabled: true };
-  const settings = { apiKey: claudeCli ? "" : "e2e-key", authMode: "apiKey", baseUrl: `http://127.0.0.1:${ports.providerPort}`, ...modelFields, chatBackend: claudeCli ? "claude-cli" : "claude", discoveryEnabled: false, ...neutralOnboarding, ...endpoint, ...embed, ...(options.settingsOverride ?? {}) };
-  // firstRun keeps the stock onboarding defaults and no credential, so the
+  const settings = { apiKey: claudeCli ? "" : "e2e-key", authMode: "apiKey", baseUrl: `http://127.0.0.1:${ports.providerPort}`, priceCatalogUrl: "", ...modelFields, chatBackend: claudeCli ? "claude-cli" : "claude", discoveryEnabled: false, ...neutralOnboarding, ...endpoint, ...embed, ...(options.settingsOverride ?? {}) };
+  // firstRun keeps the stock onboarding defaults, no credential and no model, so the
   // connect path the other specs skip past is actually exercised.
-  const firstRunSettings = { authMode: "apiKey", baseUrl: `http://127.0.0.1:${ports.providerPort}`, model: "e2e-model", customModel: "", chatBackend: "claude", discoveryEnabled: false };
+  const firstRunSettings = { authMode: "apiKey", baseUrl: `http://127.0.0.1:${ports.providerPort}`, priceCatalogUrl: "", chatBackend: "claude", discoveryEnabled: false };
   await writeFile(join(plugin, "data.json"), JSON.stringify(firstRun
     ? { settings: firstRunSettings }
     : { settings }));
@@ -92,10 +92,10 @@ export async function seedVault(vault: string, ports: StubPorts, options: Scenar
   await fixtures.writeFile(join(gamma, "Sources", "Gamma study.md"), note('title: "Gamma study"\ntype: "research-source"\nproject: "[[Research/Gamma/Project.md]]"\nsource_kind: web\nurl: "https://example.test/gamma"\ncontent_fingerprint: "sha256:g1"', "# Source\n\nGamma study."));
   await fixtures.writeFile(join(gamma, "Evidence", "Gamma result.md"), note('title: "Gamma result"\ntype: "evidence"\nproject: "[[Research/Gamma/Project.md]]"\nsource: "[[Research/Gamma/Sources/Gamma study.md]]"\nsource_fingerprint: "sha256:g1"\nlocator_kind: page\nlocator_value: "2"\nreview_state: reviewed', "> Gamma improves continuity."));
   await fixtures.writeFile(join(gamma, "Claims", "Gamma claim.md"), note('title: "Gamma claim"\ntype: "claim"\nproject: "[[Research/Gamma/Project.md]]"\nproposition: "Gamma preserves continuity."\nconfidence: moderate\nreview_state: reviewed\nsupports:\n  - "[[Research/Gamma/Evidence/Gamma result.md]]"\nchallenges: []\ncontextualizes: []\nlimitations: []', "# Claim"));
-  const v1Envelope = { id: "gamma-claim", claimPaths: ["Research/Gamma/Claims/Gamma claim.md"], evidence: [{ path: "Research/Gamma/Evidence/Gamma result.md", fingerprint: "sha256:g1" }], citations: [{ key: "source-gamma-study", sourcePath: "Research/Gamma/Sources/Gamma study.md" }], provider: "companion", model: "evidence-outline-v1", generatedAt: "outline" };
-  const v1Content = "Gamma preserves continuity.";
-  const v1Section = `<!-- cavi:draft-section version=1 meta=${encodeURIComponent(JSON.stringify(v1Envelope))} fingerprint=fnv1a-${fnv1aHex(v1Content)} -->\n${v1Content}\n<!-- cavi:draft-section:end id=${v1Envelope.id} -->`;
-  await fixtures.writeFile(join(gamma, "Documents", "Outline.md"), note('title: "Gamma outline"\ntype: "research-document"\nproject: "[[Research/Gamma/Project.md]]"\ndocument_kind: outline\nclaims:\n  - "[[Research/Gamma/Claims/Gamma claim.md]]"', `# Gamma outline\n\n${v1Section}`));
+  const outlineText = "Gamma preserves continuity.";
+  const outlineEntry = { id: "gamma-claim", claimPaths: ["Research/Gamma/Claims/Gamma claim.md"], evidence: [{ path: "Research/Gamma/Evidence/Gamma result.md", fingerprint: "sha256:g1" }], citations: [{ key: "source-gamma-study", sourcePath: "Research/Gamma/Sources/Gamma study.md" }], provider: "companion", model: "evidence-outline-v1", generatedAt: "outline", heading: "Gamma claim", fingerprint: `fnv1a-${fnv1aHex(outlineText)}` };
+  const outlineSection = `## Gamma claim\n\n${outlineText}\n\n\`\`\`claude-provenance\n${JSON.stringify({ version: 2, sections: [outlineEntry] }, null, 2)}\n\`\`\``;
+  await fixtures.writeFile(join(gamma, "Documents", "Outline.md"), note('title: "Gamma outline"\ntype: "research-document"\nproject: "[[Research/Gamma/Project.md]]"\ndocument_kind: outline\nclaims:\n  - "[[Research/Gamma/Claims/Gamma claim.md]]"', `# Gamma outline\n\n${outlineSection}`));
 
   const longReference = join("Reference material with a deliberately long folder name");
   await fixtures.mkdir(longReference);
