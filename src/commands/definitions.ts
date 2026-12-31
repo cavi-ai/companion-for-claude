@@ -47,7 +47,7 @@ export interface CommandActions {
   openSessionPicker(): void | Promise<void>;
   openMemoryView(): void;
   consolidateMemory(): void;
-  enrichNoteAsSource(file: TFile): void;
+  enrichNoteAsSource(file: TFile, reprocess?: boolean): void;
   /** Whether the note is a source that gets a living view (an article, or a dataset with a CSV). */
   hasLivingView(file: TFile): boolean;
   openLivingView(file: TFile): void;
@@ -175,6 +175,16 @@ export function companionCommands(actions: CommandActions): Command[] {
         const file = actions.activeMarkdownFile();
         if (checking) return actions.sourceCaptureEnabled() && !!file;
         if (file) actions.enrichNoteAsSource(file);
+        return true;
+      },
+    },
+    {
+      id: "reenrich-source",
+      name: "Re-enrich current source",
+      checkCallback: (checking) => {
+        const file = actions.activeMarkdownFile();
+        if (checking) return actions.sourceCaptureEnabled() && !!file;
+        if (file) actions.enrichNoteAsSource(file, true);
         return true;
       },
     },

@@ -47,5 +47,6 @@ export interface SourceRecord {
     schemaVersion: number;
     enrichedBy: "claude" | "local";
     assetPath?: string | undefined;
+    assetFingerprint?: string | undefined;
   };
 }

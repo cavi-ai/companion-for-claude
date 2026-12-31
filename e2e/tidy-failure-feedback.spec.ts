@@ -69,7 +69,7 @@ test("successful copyedits remain reviewable when tagging fails", async ({ rig }
   await modal.getByRole("button", { name: "Apply selected", exact: true }).click();
   await expect(page.locator(".notice").filter({ hasText: "Some Tidy steps failed; run Tidy again to retry" })).toBeVisible();
   expect((await read(page)).endsWith(CORRECTED)).toBe(true);
-  await expect.poll(() => frontmatter(page)).toEqual({ tidied: ["lint"], tidy_hash: expect.stringMatching(/^fnv1a-/) });
+  await expect.poll(() => frontmatter(page)).toEqual({ tidied: ["lint"], tidied_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) });
   expect((await activity(page)).every(({ state }) => state === "needs-attention")).toBe(true);
   await expect(page.locator(".notice").filter({ hasText: "Tidied Garden draft." })).toHaveCount(0);
   expect(errors).toEqual([]);
@@ -88,7 +88,7 @@ for (const { label, reply, failed } of [{ label: "empty", reply: "   ", failed: 
       expect(await read(page)).toBe(ORIGINAL);
     } else {
       expect((await read(page)).endsWith(ORIGINAL)).toBe(true);
-      await expect.poll(() => frontmatter(page)).toEqual({ tidied: ["lint"], tidy_hash: expect.stringMatching(/^fnv1a-/) });
+      await expect.poll(() => frontmatter(page)).toEqual({ tidied: ["lint"], tidied_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) });
     }
     expect(await activity(page)).toMatchObject([{ state: failed ? "needs-attention" : "succeeded" }]);
     expect(errors).toEqual([]);

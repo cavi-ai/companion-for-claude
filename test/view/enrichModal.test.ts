@@ -12,8 +12,8 @@ describe("EnrichOptionsModal", () => {
     modal.onOpen();
     const root = modal.contentEl as unknown as FakeElement;
     const switches = root.querySelectorAll('[role="switch"]');
-    expect(switches.map((el) => el.getAttribute("aria-label"))).toEqual(["Rename note", "Tags & summary", "Add wikilinks", "Lint note", "Apply without review"]);
-    expect(switches.map((el) => el.getAttribute("aria-checked"))).toEqual(["true", "true", "true", "true", "false"]);
+    expect(switches.map((el) => el.getAttribute("aria-label"))).toEqual(["Rename note", "Tags & summary", "Add wikilinks", "Lint note", "Reprocess completed steps", "Apply without review"]);
+    expect(switches.map((el) => el.getAttribute("aria-checked"))).toEqual(["true", "true", "true", "true", "false", "false"]);
     for (const control of switches) {
       expect(control.getAttribute("aria-description")).toBeTruthy();
       const input = control.querySelector("input")!;

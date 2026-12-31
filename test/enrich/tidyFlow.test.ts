@@ -40,7 +40,7 @@ describe("Tidy request to reviewed write", () => {
     await running;
     const after = await r.app.vault.read(r.file);
     expect(stripFrontmatter(after).trim()).toBe(before.replace("teh plants", "the plants").trim());
-    expect(readFrontmatter(after, parseYaml)).toEqual({ tidied: ["lint"], tidy_hash: expect.stringMatching(/^fnv1a-/) });
+    expect(readFrontmatter(after, parseYaml)).toEqual({ tidied: ["lint"], tidied_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) });
   });
   it("starts the step picker from the auto-apply setting and writes the edits without a review", async () => {
     const r = rig();
@@ -50,7 +50,7 @@ describe("Tidy request to reviewed write", () => {
     const picker = getLastOpenedModal()!.contentEl as unknown as FakeElement;
     const switches = picker.querySelectorAll('[role="switch"]');
     expect(switches.map((el) => [el.getAttribute("aria-label"), el.getAttribute("aria-checked")])).toEqual([
-      ["Rename note", "true"], ["Tags & summary", "true"], ["Add wikilinks", "true"], ["Lint note", "true"], ["Apply without review", "true"],
+      ["Rename note", "true"], ["Tags & summary", "true"], ["Add wikilinks", "true"], ["Lint note", "true"], ["Reprocess completed steps", "false"], ["Apply without review", "true"],
     ]);
     for (const el of switches.slice(0, 3)) el.querySelector("input")!.dispatchEvent({ type: "change" });
     choose(picker, "Tidy");
@@ -58,6 +58,101 @@ describe("Tidy request to reviewed write", () => {
     expect(getLastOpenedModal()!.contentEl).toBe(picker);
     expect(await r.app.vault.read(r.file)).toContain(before.replace("teh plants", "the plants").trim());
     expect(getNoticeMessages()).toContain("Tidied Garden.");
+  });
+
+  it("starts a folder run on Enter after enabling auto-apply and writes both notes without further dialogs", async () => {
+    const r = rig();
+    const second = r.app.vault.seed("Garden 2.md", await r.app.vault.read(r.file));
+    const folder = Object.assign(new TFolder("Notes"), { children: [r.file, second] });
+    const running = r.flows.enrichFolderFlow(folder);
+    const picker = getLastOpenedModal()!;
+    const root = picker.contentEl as unknown as FakeElement;
+    const switches = root.querySelectorAll('[role="switch"]');
+    for (const el of switches.slice(0, 3)) el.querySelector("input")!.dispatchEvent({ type: "change" });
+    const autoApply = switches.find((el) => el.getAttribute("aria-label") === "Apply without review")!;
+    autoApply.querySelector("input")!.dispatchEvent({ type: "change" });
+    root.children[0]!.dispatchEvent({ type: "keydown", key: "Enter", target: autoApply, preventDefault() {}, stopPropagation() {} });
+    await running;
+    expect(getLastOpenedModal()).toBe(picker);
+    for (const file of [r.file, second]) {
+      const content = await r.app.vault.read(file);
+      expect(content).toContain("Water the plants");
+      expect(readFrontmatter(content, parseYaml)).toMatchObject({ tidied: ["lint"], tidied_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) });
+    }
+  });
+
+  it("creates no review when lint returns an identical replacement", async () => {
+    const r = rig();
+    vi.spyOn(r.router.anthropic, "stream").mockImplementation(async (_request, handlers) => {
+      const reply = JSON.stringify({ complete: true, edits: [{ old_str: "teh plants", new_str: "teh plants" }] });
+      handlers.onText(reply);
+      handlers.onDone(reply);
+    });
+    const before = await r.app.vault.read(r.file);
+    const lastModal = getLastOpenedModal();
+    await r.flows.enrichNoteFlow(r.file, options);
+    const after = await r.app.vault.read(r.file);
+    expect(getLastOpenedModal()).toBe(lastModal);
+    expect(stripFrontmatter(after).trim()).toBe(before.trim());
+    expect(readFrontmatter(after, parseYaml)?.tidied).toEqual(["lint"]);
+    expect(r.activity.snapshot().records[0]?.state).toBe("succeeded");
+  });
+
+  it.each([false, true])("leaves concurrent edits eligible for lint when applying changes is %s", async (hasEdits) => {
+    const r = rig();
+    const before = await r.app.vault.read(r.file);
+    const duringLint = before + "\nA newly added sentnce.\n";
+    const stream = vi.spyOn(r.router.anthropic, "stream").mockImplementationOnce(async (_request, handlers) => {
+      await r.app.vault.modify(r.file, duringLint);
+      const reply = hasEdits ? response : JSON.stringify({ complete: true, edits: [] });
+      handlers.onText(reply);
+      handlers.onDone(reply);
+    });
+    const running = r.flows.enrichNoteFlow(r.file, options);
+    if (hasEdits) choose(await review(), "Apply selected");
+    await running;
+    expect(await r.app.vault.read(r.file)).toBe(hasEdits ? duringLint.replace("teh plants", "the plants") : duringLint);
+
+    stream.mockImplementationOnce(async (_request, handlers) => {
+      const reply = JSON.stringify({ complete: true, edits: [{ old_str: "sentnce", new_str: "sentence" }] });
+      handlers.onText(reply);
+      handlers.onDone(reply);
+    });
+    await r.flows.enrichNoteFlow(r.file, { ...options, autoApply: true });
+    const after = await r.app.vault.read(r.file);
+    expect(after).toContain("A newly added sentence.");
+    expect(readFrontmatter(after, parseYaml)?.tidied).toEqual(["lint"]);
+  });
+
+  it("skips a large folder of completed notes before reviewing duplicates", async () => {
+    const r = rig();
+    const content = "---\ntidied: [rename, frontmatter, links, lint]\ntidied_at: 2026-01-01T12:00:00.000Z\n---\nThe same archived body.";
+    const files = Array.from({ length: 200 }, (_, index) => r.app.vault.seed(`Archive/Note ${index}.md`, content));
+    const folder = Object.assign(new TFolder("Archive"), { children: files });
+    const running = r.flows.enrichFolderFlow(folder);
+    const picker = getLastOpenedModal()!;
+    choose(picker.contentEl as unknown as FakeElement, "Tidy");
+    await running;
+    expect(getLastOpenedModal()).toBe(picker);
+    expect(getNoticeMessages()).toContain("Skipped 200 notes already tidied.");
+    for (const file of files) expect(await r.app.vault.read(file)).toBe(content);
+  });
+
+  it("shows no rename or properties diff when the suggested values already match the note", async () => {
+    const r = rig();
+    r.app.vault.seed("Garden schedule.md", "An existing note.");
+    const note = r.app.vault.seed("Garden schedule 2.md", "---\ntags:\n  - gardening\nsummary: A garden note.\n---\nGarden body.");
+    const reply = "TITLE: Garden schedule\nTAGS: gardening\nSUMMARY: A garden note.";
+    vi.spyOn(r.router, "utilitySelection").mockResolvedValue({ provider: r.router.anthropic, model: "test-model" });
+    vi.spyOn(r.router.anthropic, "stream").mockImplementation(async (_request, handlers) => {
+      handlers.onText(reply);
+      handlers.onDone(reply);
+    });
+    const lastModal = getLastOpenedModal();
+    await r.flows.enrichNoteFlow(note, { ...options, rename: true, frontmatter: true, lint: false });
+    expect(getLastOpenedModal()).toBe(lastModal);
+    expect(note.path).toBe("Garden schedule 2.md");
+    expect(readFrontmatter(await r.app.vault.read(note), parseYaml)).toMatchObject({ tags: ["gardening"], summary: "A garden note.", tidied: ["rename", "frontmatter"] });
   });
   it("keeps supported lint available when the selected metadata provider is unavailable", async () => {
     const r = rig();

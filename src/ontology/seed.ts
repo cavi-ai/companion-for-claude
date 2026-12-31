@@ -67,6 +67,7 @@ export const SEED_TYPES: TypeDef[] = [
       { key: "source_enriched", type: "boolean", required: false },
       { key: "schema_version", type: "number", required: false },
       { key: "enriched_by", type: "string", required: false },
+      { key: "enriched_at", type: "string", required: false },
       { key: "curation_status", type: "string", required: false },
     ],
     relations: [{ key: "about", targets: ["entity"], description: "what this source is about" }],

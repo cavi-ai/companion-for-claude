@@ -8,6 +8,7 @@ export interface EnrichOptions {
   frontmatter: boolean;
   links: boolean;
   lint: boolean;
+  reprocess?: boolean;
   /** Write every proposed change without the review step. */
   autoApply: boolean;
 }
@@ -44,35 +45,49 @@ export class EnrichOptionsModal extends Modal {
     autoApply = false,
   ) {
     super(app);
-    this.options = { rename: true, frontmatter: true, links: true, lint: true, autoApply };
+    this.options = { rename: true, frontmatter: true, links: true, lint: true, reprocess: false, autoApply };
   }
 
   override onOpen(): void {
     this.titleEl.setText(this.count === 1 ? "Tidy note" : `Tidy ${this.count} notes`);
     const { contentEl } = this;
+    const form = contentEl.createDiv();
+    const start = (): void => {
+      if (this.decided) return;
+      this.decided = true;
+      this.onDone({ ...this.options });
+      this.close();
+    };
+    form.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.repeat || (event.target as Element | null)?.closest("button")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      start();
+    }, { capture: true });
 
     const steps = [
       { key: "rename", name: "Rename note", description: "Meaningful filename from a model-generated title." },
       { key: "frontmatter", name: "Tags & summary", description: "Suggest tags (reusing existing vault tags) and a one-line summary into frontmatter." },
       { key: "links", name: "Add wikilinks", description: "Turn unlinked mentions of other notes into [[links]]." },
       { key: "lint", name: "Lint note", description: "Copyedit pass: spelling, grammar, markdown fixes." },
+      { key: "reprocess", name: "Reprocess completed steps", description: "Run selected steps again on notes already tidied." },
       { key: "autoApply", name: "Apply without review", description: "Write every proposed change without the review step." },
     ] as const;
     for (const { key, name, description } of steps) {
-      new Setting(contentEl).setName(name).setDesc(description).addToggle((toggle) => {
+      new Setting(form).setName(name).setDesc(description).addToggle((toggle) => {
         toggle.toggleEl.setAttr("role", "switch");
         toggle.toggleEl.setAttr("aria-label", name);
         toggle.toggleEl.setAttr("aria-description", description);
         toggle.toggleEl.setAttr("aria-checked", String(this.options[key]));
         toggle.toggleEl.querySelector("input")?.setAttr("aria-hidden", "true");
-        toggle.setValue(this.options[key]).onChange((value) => {
+        toggle.setValue(this.options[key] === true).onChange((value) => {
           this.options[key] = value;
           toggle.toggleEl.setAttr("aria-checked", String(value));
         });
       });
     }
 
-    new Setting(contentEl)
+    new Setting(form)
       .addButton((b) =>
         b.setButtonText("Cancel").onClick(() => {
           this.decided = true;
@@ -80,16 +95,10 @@ export class EnrichOptionsModal extends Modal {
           this.close();
         }),
       )
-      .addButton((b) =>
-        b
-          .setButtonText("Tidy")
-          .setCta()
-          .onClick(() => {
-            this.decided = true;
-            this.onDone({ ...this.options });
-            this.close();
-          }),
-      );
+      .addButton((b) => {
+        b.setButtonText("Tidy").setCta().onClick(start);
+        b.buttonEl.focus();
+      });
   }
 
   override onClose(): void {

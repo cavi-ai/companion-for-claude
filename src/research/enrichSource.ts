@@ -7,6 +7,7 @@ import type { SourceTypeSchema } from "../sources/types";
 import { extractFields, type ExtractDeps } from "../sources/extract";
 import { sanitize } from "../memory/sanitize";
 import { prepareSourceMarkdown } from "../sources/sourceMarkdown";
+import { ENRICHED_AT_KEY } from "../sources/sourceNote";
 import { readCapturedContent } from "./parse";
 
 export interface ResearchSourceEnrichment {
@@ -54,12 +55,12 @@ function cleanList(value: unknown): string[] | undefined {
  * there is nothing to enrich (already summarized, or too little source text).
  */
 export async function extractResearchSourceEnrichment(
-  input: { content: string },
+  input: { content: string; reprocess?: boolean },
   deps: ExtractDeps,
 ): Promise<ResearchSourceEnrichment | null> {
   const frontmatter = prepareSourceMarkdown(input.content).properties;
   const existing = frontmatter?.summary;
-  if (typeof existing === "string" && existing.trim().length > 0) return null;
+  if (!input.reprocess && (frontmatter[ENRICHED_AT_KEY] || (typeof existing === "string" && existing.trim().length > 0))) return null;
   const text = researchSourceText(input.content);
   if (!text) return null;
   const { fields } = await extractFields(RESEARCH_SCHEMA, text, {}, deps, 2);

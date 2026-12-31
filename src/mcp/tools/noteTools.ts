@@ -13,7 +13,8 @@ import { DELEGABLE_RESEARCH_KEYS, RESEARCH_ROUTE_HINT, planResearchRouting, runR
 import { parseResearchRecord } from "../../research/parse";
 import { RESEARCH_TYPE_NAMES, type ResearchRecord } from "../../research/types";
 import type { ResearchRepository } from "../../research/repository";
-import { TIDY_HASH_KEY, TIDY_STEPS_KEY } from "../../enrich/tidyMarker";
+import { TIDIED_AT_KEY, TIDY_STEPS_KEY } from "../../enrich/tidyMarker";
+import { ENRICHED_AT_KEY } from "../../sources/sourceNote";
 import { applyPatch, type PatchTarget } from "../patch";
 import { assertVaultPath, ensureFolder, num, optStr, read, resolveFile, str, uniquePath, write } from "./context";
 
@@ -59,7 +60,8 @@ const RESERVED_FRONTMATTER_KEYS: ReadonlySet<string> = new Set([
   // capture / enrichment / tidy state
   "source_enriched",
   TIDY_STEPS_KEY,
-  TIDY_HASH_KEY,
+  TIDIED_AT_KEY,
+  ENRICHED_AT_KEY,
   // memory digests (memory/note.ts)
   "session_id",
 ]);

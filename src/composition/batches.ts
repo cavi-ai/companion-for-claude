@@ -94,6 +94,7 @@ function tidyOptions(options: BatchOptions): EnrichOptions {
     frontmatter: options.frontmatter === true,
     links: options.links === true,
     lint: options.lint === true,
+    reprocess: options.reprocess === true,
     autoApply: options.autoApply === true,
   };
 }

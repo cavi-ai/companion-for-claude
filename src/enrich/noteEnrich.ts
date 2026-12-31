@@ -48,10 +48,13 @@ export function parseLintResponse(raw: string, original: string): string | null 
     const offset = original.indexOf(before);
     if (!before.trim() || !after.trim() || /[\r\n]/.test(before + after)
       || Math.max(before.length, after.length) > 500
-      || offset < 0 || prose.slice(offset, offset + before.length) !== before
+      || offset < 0 || original.indexOf(before, offset + 1) !== -1
+      || prose.slice(offset, offset + before.length) !== before
       || editableProse(after) !== after
       || JSON.stringify(before.match(/\d+(?:[.,]\d+)*/g)) !== JSON.stringify(after.match(/\d+(?:[.,]\d+)*/g))) throw error();
   }
-  const plan = planEdits(original, edits);
+  const changes = edits.filter(({ old_str, new_str }) => old_str !== new_str);
+  if (changes.length === 0) return null;
+  const plan = planEdits(original, changes);
   return applyPlan(original, plan, plan.hunks.map(() => true));
 }

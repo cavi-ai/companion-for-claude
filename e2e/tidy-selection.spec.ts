@@ -55,7 +55,7 @@ for (const accepted of ["rename", "metadata"] as const) {
     if (accepted === "rename") {
       expect(await read("Garden draft.md")).toBeNull();
       expect((await read("Garden schedule.md"))?.endsWith(ORIGINAL)).toBe(true);
-      await expect.poll(() => page.evaluate(() => { const app = (window as unknown as AppWindow).app; return app.metadataCache.getFileCache(app.vault.getAbstractFileByPath("Garden schedule.md"))?.frontmatter; })).toEqual({ tidied: ["rename", "frontmatter"], tidy_hash: expect.stringMatching(/^fnv1a-/) });
+      await expect.poll(() => page.evaluate(() => { const app = (window as unknown as AppWindow).app; return app.metadataCache.getFileCache(app.vault.getAbstractFileByPath("Garden schedule.md"))?.frontmatter; })).toEqual({ tidied: ["rename", "frontmatter"], tidied_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) });
     } else {
       expect(await read("Garden schedule.md")).toBeNull();
       const content = await read("Garden draft.md");
@@ -66,3 +66,41 @@ for (const accepted of ["rename", "metadata"] as const) {
     expect(errors).toEqual([]);
   });
 }
+
+test("Folder Tidy applies on Enter and skips completed notes on the next run", async ({ rig }) => {
+  const paths = ["Tidy run/First.md", "Tidy run/Second.md"];
+  const { page } = await rig.reset({ extraFiles: {
+    [paths[0]!]: "Atlas belongs in the first note.\n",
+    [paths[1]!]: "Refer to Atlas from this second note.\n",
+    "Atlas.md": "An index of places.\n",
+  } });
+  const modal = page.locator(".modal");
+  const setup = async () => {
+    await page.locator('.nav-folder-title[data-path="Tidy run"]').click({ button: "right" });
+    await page.getByText("Tidy notes with Claude…", { exact: true }).click();
+    for (const name of ["Rename note", "Tags & summary", "Lint note"]) {
+      await modal.getByRole("switch", { name, exact: true }).press("Space");
+    }
+    await expect(modal.getByRole("switch", { name: "Reprocess completed steps" })).toHaveAttribute("aria-checked", "false");
+  };
+  const read = (path: string) => page.evaluate(async (value) => {
+    const { vault } = (window as unknown as AppWindow).app;
+    return vault.read(vault.getAbstractFileByPath(value));
+  }, path);
+
+  await setup();
+  const autoApply = modal.getByRole("switch", { name: "Apply without review" });
+  await autoApply.press("Space");
+  await expect(autoApply).toHaveAttribute("aria-checked", "true");
+  await autoApply.press("Enter");
+  for (const path of paths) await expect.poll(() => read(path)).toContain("[[Atlas]]");
+  const tidied = await Promise.all(paths.map(read));
+  for (const content of tidied) expect(content).toContain("tidied_at:");
+  await expect(modal).toHaveCount(0);
+
+  await setup();
+  await modal.getByRole("button", { name: "Tidy", exact: true }).press("Enter");
+  await expect(page.getByText("Skipped 2 notes already tidied.", { exact: true })).toBeVisible();
+  expect(await Promise.all(paths.map(read))).toEqual(tidied);
+  await expect(modal).toHaveCount(0);
+});

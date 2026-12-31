@@ -136,4 +136,4 @@ Use the community store — that's the released, reviewed build. Use
 
 
 Bugs and feature requests: a GitHub issue. Suspected vulnerabilities: **not** a
-public issue — follow [`SECURITY.md`](https://github.com/cavi-ai/claude-obsidian/blob/bcfeb3aa66bc3741cd7f31a268457accc7dabf5f/SECURITY.md).
+public issue — follow [`SECURITY.md`](https://github.com/cavi-ai/claude-obsidian/blob/f971082315199b163993ef1153f565c6654058dc/SECURITY.md).

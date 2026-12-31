@@ -214,6 +214,9 @@ describe("setting-gated commands", () => {
     expect(check(h.actions, "enrich-note-as-source", true)).toBe(true);
     check(h.actions, "enrich-note-as-source", false);
     expect(h.calls.enrichNoteAsSource).toHaveBeenCalledWith(file);
+    expect(check(h.actions, "reenrich-source", true)).toBe(true);
+    check(h.actions, "reenrich-source", false);
+    expect(h.calls.enrichNoteAsSource).toHaveBeenLastCalledWith(file, true);
   });
 });
 

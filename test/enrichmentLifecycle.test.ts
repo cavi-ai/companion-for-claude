@@ -5,7 +5,7 @@ vi.mock("obsidian", async (importOriginal) => ({
   PluginSettingTab: class {},
 }));
 
-import { App, FakeElement, getLastOpenedModal, Platform, TFile, WorkspaceLeaf } from "obsidian";
+import { App, FakeElement, getLastOpenedModal, parseYaml, Platform, TFile, WorkspaceLeaf } from "obsidian";
 import type ClaudeCompanionPlugin from "../src/main";
 import { DEFAULT_SETTINGS, type PluginSettings } from "../src/types";
 import { buildPlugin } from "./fakes/plugin";
@@ -15,6 +15,7 @@ import { InboxView, INBOX_VIEW_TYPE } from "../src/view/InboxView";
 import { ChoiceModal } from "../src/view/ChoiceModal";
 import type { WorkspaceViews } from "../src/view/workspaceViews";
 import { SourceEnrichmentController, type SourceEnrichmentControllerDeps } from "../src/sources/controller";
+import { readFrontmatter } from "../src/markdown/frontmatter";
 
 type EnrichRunOutcome = Awaited<ReturnType<WorkspaceViews["enrichInboxItem"]>>;
 
@@ -133,6 +134,56 @@ describe("explicit source enrichment", () => {
     expect(complete).not.toHaveBeenCalled();
     expect(await app.vault.read(file)).toBe(before);
     expect(notices).toEqual(["Done is already enriched."]);
+  });
+
+  it("dates a successful enrichment and only refreshes it on an explicit re-run", async () => {
+    const app = new App();
+    const file = app.vault.seed("Clippings/Plants.md", "Garden plants need regular watering.");
+    const complete = vi.fn(async () => ({ text: JSON.stringify({ title: "Garden plants", site: "Example", summary: "How to water garden plants." }) }));
+    const controller = new SourceEnrichmentController(testControllerDeps({
+      enrichApp: app,
+      vault: { cachedRead: async () => app.vault.read(file) },
+      router: () => ({ utilitySelection: async () => ({ provider: { id: "anthropic" } }), completeResolved: complete }) as never,
+    }));
+    const initial = "2026-01-01T12:00:00.000Z";
+    const later = "2026-01-02T12:00:00.000Z";
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(initial));
+    expect(await controller.runEnrich(file, false)).toEqual({ status: "enriched" });
+    const first = await app.vault.read(file);
+    expect(readFrontmatter(first, parseYaml)).toMatchObject({ enriched_at: initial, captured_at: initial });
+    vi.setSystemTime(new Date(later));
+    expect(await controller.runEnrich(file, false)).toMatchObject({ status: "skipped" });
+    expect(await app.vault.read(file)).toBe(first);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(await controller.runEnrich(file, false, true)).toEqual({ status: "enriched" });
+    expect(readFrontmatter(await app.vault.read(file), parseYaml)).toMatchObject({ enriched_at: later, captured_at: initial });
+  });
+
+  it("skips a CSV whose dated sidecar already exists without sending another model request", async () => {
+    const app = new App();
+    const file = app.vault.seed("Clippings/Harvest.csv", "month,units\nMay,10\nJune,20");
+    const complete = vi.fn(async () => ({ text: JSON.stringify({ title: "Harvest", summary: "Monthly harvest totals." }) }));
+    const controller = new SourceEnrichmentController(testControllerDeps({
+      enrichApp: app,
+      vault: { cachedRead: async () => app.vault.read(file) },
+      router: () => ({ utilitySelection: async () => ({ provider: { id: "anthropic" } }), completeResolved: complete }) as never,
+    }));
+    expect(await controller.enrichFile(file, false)).toEqual({ status: "enriched" });
+    const [sidecar] = app.vault.getMarkdownFiles();
+    const before = await app.vault.read(sidecar!);
+    expect(readFrontmatter(before, parseYaml)).toMatchObject({ asset: file.path, enriched_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) });
+    expect(await controller.enrichFile(file, false)).toMatchObject({ status: "skipped" });
+    expect(await controller.runEnrich(file, false)).toMatchObject({ status: "skipped" });
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(await app.vault.read(sidecar!)).toBe(before);
+    expect(app.vault.getMarkdownFiles()).toEqual([sidecar]);
+
+    await app.vault.modify(file, "month,units\nMay,15\nJune,20");
+    expect(await controller.runEnrich(file, false)).toEqual({ status: "enriched" });
+    expect(await controller.runEnrich(file, false)).toMatchObject({ status: "skipped" });
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(app.vault.getMarkdownFiles()).toEqual([sidecar]);
   });
 });
 

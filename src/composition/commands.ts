@@ -53,7 +53,10 @@ export function buildCommandActions(host: CommandActionsHost): CommandActions {
     openSessionPicker: () => host.memory().openSessionPicker(),
     openMemoryView: () => void host.views().activateMemoryView(),
     consolidateMemory: () => void host.memory().consolidateMemory(),
-    enrichNoteAsSource: (file) => void host.enrichment().runEnrich(file),
+    enrichNoteAsSource: (file, reprocess) => {
+      if (reprocess) void host.enrichment().runEnrich(file, true, true);
+      else void host.enrichment().runEnrich(file);
+    },
     hasLivingView: (file) => host.livingSources().kindOf(file) !== null,
     openLivingView: (file) => void host.livingSources().open(file),
     openSourceInbox: () => void host.views().activateInboxView(),

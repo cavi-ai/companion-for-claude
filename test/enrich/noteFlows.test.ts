@@ -1,4 +1,4 @@
-import { App, TFile, TFolder, clearNotices, getNoticeMessages, parseYaml } from "obsidian";
+import { App, TFile, TFolder, clearNotices, getNoticeMessages, parseYaml, stringifyYaml } from "obsidian";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityStore } from "../../src/activity/store";
 import { NoteFlows } from "../../src/enrich/noteFlows";
@@ -219,7 +219,7 @@ describe("NoteFlows enrichNoteFlow", () => {
     let reviewState: string | undefined;
     ui.onReview = () => { reviewState = activity.snapshot().records[0]?.state; };
     ui.decision = { accepted: [], frontmatter: true, rename: false };
-    vi.spyOn(app.fileManager, "processFrontMatter").mockRejectedValue(new Error("vault locked"));
+    vi.spyOn(app.vault, "process").mockRejectedValue(new Error("vault locked"));
     await flows.enrichNoteFlow(note, { ...OPTIONS, frontmatter: true });
     expect(reviewState).toBe("running");
     expect(activity.snapshot().records[0]?.state).toBe("needs-attention");
@@ -229,14 +229,32 @@ describe("NoteFlows enrichNoteFlow", () => {
 
   it.each([{ tags: ["keep", "user-added"] }, { tags: "user-added" }, { tags: [] }])("merges reviewed tag additions into current tags %j without replacing a newer summary", async ({ tags: currentTags }) => {
     const { app, flows } = rig();
-    const note = app.vault.seed("Doc.md", "body", { frontmatter: { tags: ["keep", "removed"] } });
+    const note = app.vault.seed("Doc.md", "---\ntags: [keep, removed]\n---\nbody", { frontmatter: { tags: ["keep", "removed"] } });
     tagger.summarizeAndTag.mockResolvedValue({ title: "Doc", tags: ["keep", "fresh"], newTags: ["fresh"], summary: "Generated summary." });
     ui.decision = { accepted: [], frontmatter: true, rename: false };
     const current = { tags: currentTags, summary: "My newer summary.", keep: true };
-    vi.spyOn(app.fileManager, "processFrontMatter").mockImplementation(async (_file, update) => { update(current); });
+    ui.onReview = () => { void app.vault.modify(note, `---\n${stringifyYaml(current)}---\nbody`); };
     await flows.enrichNoteFlow(note, { ...OPTIONS, frontmatter: true });
     const tags = typeof currentTags === "string" ? [currentTags] : currentTags;
-    expect(current).toEqual({ tags: [...tags, "fresh"], summary: "My newer summary.", keep: true, tidied: ["frontmatter"], tidy_hash: expect.stringMatching(/^fnv1a-/) });
+    expect(readFrontmatter(await app.vault.read(note), parseYaml)).toEqual({ tags: [...tags, "fresh"], summary: "My newer summary.", keep: true, tidied: ["frontmatter"], tidied_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) });
+  });
+
+  it("records reviewed metadata and leaves lint eligible when the body changes", async () => {
+    const { app, flows, complete } = rig();
+    const note = app.vault.seed("Doc.md", "Original body.");
+    tagger.summarizeAndTag.mockResolvedValue({ title: "Doc", tags: ["fresh"], newTags: [], summary: "Summary." });
+    ui.decision = { accepted: [], frontmatter: true, rename: false };
+    ui.onReview = () => { void app.vault.modify(note, "Original body.\n\nAdded while reviewing."); };
+    const options = { ...OPTIONS, frontmatter: true, lint: true };
+    await flows.enrichNoteFlow(note, options);
+    const content = await app.vault.read(note);
+    expect(stripFrontmatter(content)).toBe("Original body.\n\nAdded while reviewing.");
+    expect(readFrontmatter(content, parseYaml)).toMatchObject({ tags: ["fresh"], tidied: ["frontmatter"] });
+
+    await flows.enrichNoteFlow(note, options);
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(tagger.summarizeAndTag).toHaveBeenCalledTimes(1);
+    expect(readFrontmatter(await app.vault.read(note), parseYaml)?.tidied).toEqual(["frontmatter", "lint"]);
   });
 
   it("stops quietly when the step picker is dismissed", async () => {
@@ -292,7 +310,7 @@ describe("NoteFlows enrichNoteFlow", () => {
     expect(ui.proposals[0]).toMatchObject({ frontmatter: { summary: "", addedTags: ["fresh"] } });
     expect((ui.proposals[0] as { rename?: unknown }).rename).toBeUndefined();
     expect(note.path).toBe("Doc.md");
-    expect(readFrontmatter(note._content, parseYaml)).toEqual({ summary: "Mine", tidied: ["rename", "frontmatter"], tidy_hash: expect.stringMatching(/^fnv1a-/) });
+    expect(readFrontmatter(note._content, parseYaml)).toEqual({ summary: "Mine", tidied: ["rename", "frontmatter"], tidied_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) });
     expect(stripFrontmatter(note._content).trim()).toBe("body");
   });
 
@@ -341,7 +359,7 @@ describe("NoteFlows enrichNoteFlow", () => {
     await flows.enrichNoteFlow(note, { ...OPTIONS, rename: true, frontmatter: true, lint: true });
     expect(ui.proposals[0]).toMatchObject({ failures: [{ step: "Rename note / Tags & summary", message: "tag service unavailable" }], plan: { hunks: expect.any(Array) } });
     if (apply) {
-      expect(readFrontmatter(note._content, parseYaml)).toEqual({ tidied: ["lint"], tidy_hash: expect.stringMatching(/^fnv1a-/) });
+      expect(readFrontmatter(note._content, parseYaml)).toEqual({ tidied: ["lint"], tidied_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) });
       expect(stripFrontmatter(note._content).trim()).toBe("Corrected body.");
     } else {
       expect(note._content).toBe("Original body.");
@@ -448,7 +466,7 @@ describe("Tidy leaves empty notes alone", () => {
 });
 
 describe("Tidy skips work already done", () => {
-  it("skips an unchanged note and tidies it again after its text changes", async () => {
+  it("skips a completed step after an edit until reprocessing is selected", async () => {
     const { app, flows, complete } = rig();
     const note = app.vault.seed("Doc.md", "Body.");
     await flows.enrichNoteFlow(note, { ...OPTIONS, lint: true });
@@ -456,6 +474,8 @@ describe("Tidy skips work already done", () => {
     expect(complete).toHaveBeenCalledTimes(1);
     await app.vault.modify(note, `${note._content}\n\nA new paragraph.`);
     await flows.enrichNoteFlow(note, { ...OPTIONS, lint: true });
+    expect(complete).toHaveBeenCalledTimes(1);
+    await flows.enrichNoteFlow(note, { ...OPTIONS, lint: true, reprocess: true });
     expect(complete).toHaveBeenCalledTimes(2);
   });
 
@@ -623,7 +643,7 @@ describe("note review ownership", () => {
     ui.onFrontmatter = replace;
     ui.apply = true;
     ui.decision = { accepted: [], frontmatter: true, rename: false };
-    const write = vi.spyOn(app.fileManager, "processFrontMatter");
+    const write = action === "Tidy" ? vi.spyOn(app.vault, "process") : vi.spyOn(app.fileManager, "processFrontMatter");
     if (action === "Tidy") await flows.enrichNoteFlow(original, { ...OPTIONS, frontmatter: true });
     else await flows.suggestFrontmatterForActiveNote();
     expect(write).not.toHaveBeenCalled();

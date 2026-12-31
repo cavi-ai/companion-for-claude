@@ -41,6 +41,12 @@ describe("Tidy safe replacements", () => {
     expect(() => parseLintResponse(reply("word", "words"), "word word")).toThrow();
     expect(() => parseLintResponse(reply("Use 42 units", "Use 24 units"), "Use 42 units.")).toThrow();
   });
+  it("validates no-op replacements before ignoring them", () => {
+    expect(parseLintResponse(reply("teh plants", "teh plants"), note)).toBeNull();
+    expect(() => parseLintResponse(reply("Missing prose", "Missing prose"), note)).toThrow();
+    expect(() => parseLintResponse(reply("word", "word"), "word word")).toThrow();
+    expect(() => parseLintResponse(reply("Secret", "Secret"), "Read [[Secret]].")).toThrow();
+  });
   it("bounds nested blockquote parsing through the actual Tidy parser", () => {
     const bundle = buildSync({ entryPoints: [fileURLToPath(new URL("../src/enrich/noteEnrich.ts", import.meta.url))], bundle: true, write: false, platform: "node", format: "cjs" }).outputFiles[0]!.text;
     const trigger = `

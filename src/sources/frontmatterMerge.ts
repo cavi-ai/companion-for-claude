@@ -5,6 +5,7 @@ import { authorNames } from "./author";
 import { prepareSourceMarkdown, renderSourceMarkdown } from "./sourceMarkdown";
 import { clipNeedsPage, sourceUrlFromProperties } from "./detect";
 import { isResearchType } from "../research/types";
+import { ENRICHED_AT_KEY } from "./sourceNote";
 
 export type MergedFrontmatterValidator = (frontmatter: Readonly<Record<string, unknown>>, current: string) => void;
 
@@ -15,7 +16,7 @@ function unionTags(existing: unknown, added: unknown): string[] {
   return normalizeTags([...toList(existing), ...toList(added)]);
 }
 
-const SYSTEM_KEYS = new Set(["type", "source_enriched", "schema_version", "captured_at", "enriched_by"]);
+const SYSTEM_KEYS = new Set(["type", "source_enriched", "schema_version", "enriched_by", ENRICHED_AT_KEY]);
 
 function missing(value: unknown): boolean {
   return (

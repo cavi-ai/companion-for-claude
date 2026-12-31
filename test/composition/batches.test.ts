@@ -13,7 +13,7 @@ import { inboxView } from "../fakes/view";
 
 const KEY = "sk-ant-api-secret";
 const BATCH = "utility-batch:msgbatch_1";
-const OPTIONS = { rename: false, frontmatter: true, links: false, lint: false, autoApply: true };
+const OPTIONS = { rename: false, frontmatter: true, links: false, lint: false, reprocess: false, autoApply: true };
 const plugins: ClaudeCompanionPlugin[] = [];
 
 function rig(settings: Partial<PluginSettings> = {}, app = new App(), storage = { raw: "null" }) {
@@ -200,7 +200,7 @@ describe("folder tagging in a batch", () => {
     const running = plugin.noteFlows().enrichFolderFlow(target);
     await vi.waitFor(() => expect(getLastOpenedModal()).not.toBe(before));
     const picker = getLastOpenedModal()!.contentEl as unknown as FakeElement;
-    const wanted = [options.rename, options.frontmatter, options.links, options.lint, options.autoApply];
+    const wanted = [options.rename, options.frontmatter, options.links, options.lint, options.reprocess, options.autoApply];
     picker.querySelectorAll('[role="switch"]').forEach((el, index) => {
       if ((el.getAttribute("aria-checked") === "true") !== wanted[index]) el.querySelector("input")!.dispatchEvent({ type: "change" });
     });
@@ -221,6 +221,10 @@ describe("folder tagging in a batch", () => {
     }
     expect(record()?.state).toBe("succeeded");
     expect(posts()).toBe(1);
+    await tidyFolder(plugin, folder(notes), OPTIONS);
+    expect(posts()).toBe(1);
+    await tidyFolder(plugin, folder(notes), { ...OPTIONS, reprocess: true });
+    expect(posts()).toBe(2);
   });
 
   it("keeps the results for a review when changes need one", async () => {

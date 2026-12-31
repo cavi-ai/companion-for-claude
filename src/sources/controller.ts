@@ -1,6 +1,6 @@
 import type { PluginSettings } from "../types";
 import type { EnrichDeps } from "./enrich";
-import { ClipPageError, enrichCapture } from "./enrich";
+import { ClipPageError, enrichCapture, findSourceSidecar } from "./enrich";
 import { isEmptySource, isSourceEnriched, managedNoteType, shouldEnrich } from "./watcher";
 import { parseClipUrl } from "./detect";
 import { KeyedSerialQueue } from "./keyedSerialQueue";
@@ -10,10 +10,12 @@ import type { EnrichDiagnostics } from "./enrichDiagnostics";
 import { TFile } from "obsidian";
 import { applySourceFrontmatter } from "./frontmatterMerge";
 import { prepareSourceMarkdown, SourcePropertiesError } from "./sourceMarkdown";
+import { ENRICHED_AT_KEY } from "./sourceNote";
 import { extractResearchSourceEnrichment } from "../research/enrichSource";
 import type { WebCapture } from "../research/webCapture";
 import { BATCH_NOTE_CHANGED } from "../providers/batchRuns";
 import type { BufferedCompletionInput, ProviderSelection as ResolvedSelection } from "../providers/router";
+import { fnv1aFingerprint } from "../hashing";
 
 export interface FileRef {
   path: string;
@@ -280,7 +282,7 @@ export class SourceEnrichmentController {
     });
   }
 
-  private async performEnrichResearchSource(file: FileRef, lifecycleGeneration: number): Promise<EnrichRunOutcome> {
+  private async performEnrichResearchSource(file: FileRef, lifecycleGeneration: number, reprocess = false): Promise<EnrichRunOutcome> {
     const sizeFailure = this.mobileSourceSizeFailure(file);
     if (sizeFailure) return sizeFailure;
     if (file.extension !== "md") return { status: "skipped", reason: `${file.basename} is not a markdown note.` };
@@ -300,10 +302,14 @@ export class SourceEnrichmentController {
       const original = await this.deps.vault.cachedRead(file.path);
       const { content, properties } = prepareSourceMarkdown(original);
       if (properties.type !== "research-source") throw new Error("Expected a research source note.");
-      const selection = await this.deps.router().utilitySelection();
-      const enrichDeps = this.buildEnrichDeps(selection, lifecycleGeneration);
-      const enrichment = await extractResearchSourceEnrichment({ content }, { complete: enrichDeps.complete });
-      if (!enrichment) {
+      let enrichDeps: EnrichDeps | undefined;
+      const enrichment = await extractResearchSourceEnrichment({ content, reprocess }, {
+        complete: async (system, user, opts) => {
+          enrichDeps ??= this.buildEnrichDeps(await this.deps.router().utilitySelection(), lifecycleGeneration);
+          return enrichDeps.complete(system, user, opts);
+        },
+      });
+      if (!enrichment || !enrichDeps) {
         this.deps.activity().finish(activityId, { completed: 1, total: 1, succeeded: 1, details: [{ label: file.path, message: "Nothing new to enrich", state: "success" }] });
         return { status: "skipped", reason: `${file.basename} has nothing new to enrich.` };
       }
@@ -316,6 +322,7 @@ export class SourceEnrichmentController {
         ...(enrichment.topics ? { topics: enrichment.topics } : {}),
         tags: [...this.deps.settings().sourceBaseTags, ...this.resolveTopics(enrichment.topics ?? [])],
         enriched_by: enrichDeps.enrichedBy,
+        [ENRICHED_AT_KEY]: enrichDeps.now(),
       }, (_frontmatter, current) => {
         this.deps.assertUtilityLifecycleActive(lifecycleGeneration);
         if (current !== original) throw new Error("Research source changed during enrichment. Retry with the current note.");
@@ -357,6 +364,10 @@ export class SourceEnrichmentController {
       return { status: "skipped", reason: `${file.basename} is not eligible for source enrichment.` };
     }
     if (isEmptySource(file, file.extension === "md" ? content : undefined)) return { status: "skipped", reason: `${file.basename} is empty.` };
+    const csv = file.extension === "csv" ? await this.deps.vault.cachedRead(file.path).catch(() => undefined) : undefined;
+    if (csv !== undefined && await this.csvAlreadyEnriched(file.path, csv)) {
+      return { status: "skipped", reason: `${file.basename} is already enriched.` };
+    }
     if (trigger === "automatic") {
       if (!this.deps.settings().sourceEnrichOnCreate || this.deps.settings().sourceCaptureConsent === "deny") {
         return { status: "skipped", reason: "Automatic source enrichment is set to manual only." };
@@ -365,7 +376,12 @@ export class SourceEnrichmentController {
         return { status: "skipped", reason: "Automatic source enrichment was not approved." };
       }
     }
-    return this.performEnrich(file, notify, file.extension === "md" ? content : undefined, via);
+    return this.performEnrich(file, notify, file.extension === "md" ? content : csv, via);
+  }
+
+  private async csvAlreadyEnriched(path: string, content: string): Promise<boolean> {
+    const sidecar = await findSourceSidecar(this.deps.enrichApp, path);
+    return sidecar?.fingerprint === fnv1aFingerprint(content);
   }
 
   mobileSourceSizeFailure(file: FileRef): Extract<EnrichRunOutcome, { status: "failed" }> | null {
@@ -423,7 +439,7 @@ export class SourceEnrichmentController {
   }
 
   /** Enrich one file on request; an already enriched note or an empty file is skipped without a model call. */
-  runEnrich(file: FileRef, notify = true, prefetchedContent?: string): Promise<EnrichRunOutcome> {
+  runEnrich(file: FileRef, notify = true, reprocess = false): Promise<EnrichRunOutcome> {
     const generation = this.deps.utilityLifecycleGeneration();
     const coordinator = this._coordinator ??= new KeyedSerialQueue<string, EnrichRunOutcome>();
     return coordinator.run(file.path, async () => {
@@ -433,15 +449,19 @@ export class SourceEnrichmentController {
       const sizeFailure = this.mobileSourceSizeFailure(file);
       if (sizeFailure) return sizeFailure;
       // A failed read falls through so the enrichment run reports it on its activity.
-      const content = file.extension === "md" ? prefetchedContent ?? await this.deps.vault.cachedRead(file.path).catch(() => undefined) : prefetchedContent;
+      const content = file.extension === "md" || file.extension === "csv"
+        ? await this.deps.vault.cachedRead(file.path).catch(() => undefined)
+        : undefined;
       const managed = file.extension === "md" && content !== undefined && managedNoteType(content);
-      if (managed === "research-source") return this.performEnrichResearchSource(file, generation);
+      if (managed === "research-source") return this.performEnrichResearchSource(file, generation, reprocess);
       if (managed) {
         const reason = "Research records cannot be enriched as clippings.";
         if (notify) this.deps.notice(reason);
         return { status: "skipped", reason };
       }
-      const skip = content !== undefined && file.extension === "md" && isSourceEnriched(content)
+      const alreadyEnriched = !reprocess && content !== undefined
+        && (file.extension === "csv" ? await this.csvAlreadyEnriched(file.path, content) : isSourceEnriched(content));
+      const skip = alreadyEnriched
         ? `${file.basename} is already enriched.`
         : isEmptySource(file, content) ? `${file.basename} is empty.` : undefined;
       if (skip) {
